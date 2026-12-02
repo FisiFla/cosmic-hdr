@@ -22,7 +22,6 @@ use crate::utils::{Buffer as BufferCoords, Size};
 use crate::wayland::compositor::{Blocker, BlockerState};
 use std::hash::{Hash, Hasher};
 use std::os::unix::io::{AsFd, BorrowedFd, OwnedFd};
-#[cfg(feature = "backend_drm")]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -30,6 +29,62 @@ use std::{error, fmt};
 
 /// Maximum amount of planes this implementation supports
 pub const MAX_PLANES: usize = 4;
+
+/// The matrix a YCbCr buffer's samples were made with
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum YuvColorSpace {
+    /// ITU-R BT.601
+    Bt601,
+    /// ITU-R BT.709
+    Bt709,
+    /// ITU-R BT.2020 (non-constant luminance)
+    Bt2020,
+}
+
+/// The quantization range of a YCbCr buffer's samples
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum YuvRange {
+    /// Full range
+    Full,
+    /// Limited ("narrow", "video") range
+    Limited,
+}
+
+/// Where a chroma sample lies between the luma samples it belongs to, in one direction
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChromaSiting {
+    /// On the first luma sample
+    Zero,
+    /// Halfway between two luma samples
+    Half,
+}
+
+/// How the samples of a YCbCr [`Dmabuf`] are to be turned into RGB.
+///
+/// The format of a dmabuf does not say this. Whoever knows it (a client, through
+/// a protocol) can attach it with [`Dmabuf::set_yuv_hints`]; importers that leave
+/// the conversion to the driver pass it on. They are hints: a driver may ignore
+/// them. A field that is `None` leaves the choice to the driver.
+///
+/// Only meaningful for buffers in a YCbCr format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct YuvHints {
+    /// Matrix coefficients
+    pub color_space: Option<YuvColorSpace>,
+    /// Quantization range
+    pub range: Option<YuvRange>,
+    /// Horizontal chroma siting
+    pub horizontal_siting: Option<ChromaSiting>,
+    /// Vertical chroma siting
+    pub vertical_siting: Option<ChromaSiting>,
+}
+
+impl YuvHints {
+    /// No field is set
+    pub fn is_empty(&self) -> bool {
+        *self == YuvHints::default()
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct DmabufInternal {
@@ -50,6 +105,8 @@ pub(crate) struct DmabufInternal {
     /// This is inferred from client apis, however there is no kernel api or guarantee this is correct
     #[cfg(feature = "backend_drm")]
     node: Mutex<Option<DrmNode>>,
+    /// How to convert the samples to RGB, if somebody said
+    yuv_hints: Mutex<YuvHints>,
 }
 
 #[derive(Debug)]
@@ -201,6 +258,7 @@ impl Dmabuf {
                 flags,
                 #[cfg(feature = "backend_drm")]
                 node: Mutex::new(None),
+                yuv_hints: Mutex::new(YuvHints::default()),
             },
         }
     }
@@ -262,6 +320,19 @@ impl Dmabuf {
     #[cfg(feature = "backend_drm")]
     pub fn set_node(&self, node: impl Into<Option<DrmNode>>) {
         *self.0.node.lock().unwrap() = node.into();
+    }
+
+    /// The conversion hints attached to this dmabuf (see [`YuvHints`]).
+    pub fn yuv_hints(&self) -> YuvHints {
+        *self.0.yuv_hints.lock().unwrap()
+    }
+
+    /// Attaches conversion hints to this dmabuf (see [`YuvHints`]).
+    ///
+    /// An import made before keeps what it was made with; renderers that cache
+    /// imports import the buffer again when they find the hints changed.
+    pub fn set_yuv_hints(&self, hints: YuvHints) {
+        *self.0.yuv_hints.lock().unwrap() = hints;
     }
 
     /// Create an [`calloop::EventSource`] and [`Blocker`] for this [`Dmabuf`].

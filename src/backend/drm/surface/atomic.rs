@@ -35,7 +35,7 @@ use crate::{
 
 use tracing::{debug, info, info_span, instrument, trace, warn};
 
-use super::{PlaneConfig, PlaneState, VrrSupport};
+use super::{ColorState, ConnectorColorspace, PlaneConfig, PlaneState, VrrSupport};
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -44,6 +44,20 @@ pub struct State {
     pub blob: property::Value<'static>,
     pub vrr: bool,
     pub connectors: HashSet<connector::Handle>,
+    /// `None` = unknown (what a previous DRM master left is not readable in a
+    /// useful way). Only the *current* state is ever `None`.
+    pub color: Option<ColorState>,
+    /// Resolved raw property values for `color`. Not part of equality.
+    pub color_raw: ColorRaw,
+}
+
+/// Resolved raw property values for a [`ColorState`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ColorRaw {
+    /// Raw enum value for `Colorspace`.
+    pub colorspace: u64,
+    /// Blob id for `HDR_OUTPUT_METADATA`; 0 = no blob.
+    pub hdr_blob: u64,
 }
 
 impl PartialEq for State {
@@ -53,10 +67,25 @@ impl PartialEq for State {
             && self.mode == other.mode
             && self.vrr == other.vrr
             && self.connectors == other.connectors
+            && self.color == other.color
     }
 }
 
 impl State {
+    /// Whether going from `current` to `self` changes nothing but the contents
+    /// of the HDR metadata, on an output that keeps announcing HDR.
+    fn changes_hdr_metadata_only(&self, current: &State) -> bool {
+        self.active == current.active
+            && self.mode == current.mode
+            && self.vrr == current.vrr
+            && self.connectors == current.connectors
+            && current.color.is_some()
+            && self.color != current.color
+            && self.color_raw.colorspace == current.color_raw.colorspace
+            && self.color_raw.hdr_blob != 0
+            && current.color_raw.hdr_blob != 0
+    }
+
     fn current_state<A: DevPath + ControlDevice>(
         fd: &A,
         crtc: crtc::Handle,
@@ -150,6 +179,8 @@ impl State {
             // If we don't know the VRR state, the driver doesn't support the property
             vrr: vrr.unwrap_or(false),
             connectors: current_connectors,
+            color: None,
+            color_raw: ColorRaw::default(),
         })
     }
 
@@ -159,6 +190,8 @@ impl State {
         self.connectors.clear();
         self.active = false;
         self.vrr = false;
+        self.color = None;
+        self.color_raw = ColorRaw::default();
     }
 }
 
@@ -207,6 +240,8 @@ impl AtomicDrmSurface {
             blob,
             vrr: false,
             connectors: connectors.iter().copied().collect(),
+            color: Some(ColorState::default()),
+            color_raw: ColorRaw::default(),
         };
 
         drop(_guard);
@@ -362,6 +397,7 @@ impl AtomicDrmSurface {
                 self.crtc,
                 Some(pending.blob),
                 pending.vrr,
+                Some(pending.color_raw),
                 &connectors,
                 [],
                 [&plane_state],
@@ -421,6 +457,7 @@ impl AtomicDrmSurface {
             self.crtc,
             Some(pending.blob),
             pending.vrr,
+            Some(pending.color_raw),
             &connectors,
             [&conn],
             [&plane_state],
@@ -478,6 +515,7 @@ impl AtomicDrmSurface {
             self.crtc,
             Some(pending.blob),
             pending.vrr,
+            Some(pending.color_raw),
             &conns,
             removed,
             [&plane_state],
@@ -532,6 +570,7 @@ impl AtomicDrmSurface {
             self.crtc,
             Some(new_blob),
             pending.vrr,
+            Some(pending.color_raw),
             pending.connectors.iter(),
             [],
             [&plane_state],
@@ -553,6 +592,189 @@ impl AtomicDrmSurface {
         pending.blob = new_blob;
 
         Ok(())
+    }
+
+    /// Colour state that will be used by the next commit.
+    pub fn color_state(&self) -> ColorState {
+        self.pending.read().unwrap().color.unwrap_or_default()
+    }
+
+    /// Whether every connector of this surface has both `Colorspace` (with an enum entry
+    /// named like `colorspace.kernel_name()`) and `HDR_OUTPUT_METADATA`.
+    pub fn color_state_supported(&self, colorspace: ConnectorColorspace) -> bool {
+        let pending = self.pending.read().unwrap();
+        let prop_mapping = self.prop_mapping.read().unwrap();
+        !pending.connectors.is_empty()
+            && pending.connectors.iter().all(|conn| {
+                prop_mapping
+                    .conn_prop_handle(*conn, "Colorspace")
+                    .ok()
+                    .and_then(|prop| self.colorspace_raw(prop, colorspace))
+                    .is_some()
+                    && prop_mapping
+                        .conn_prop_handle(*conn, "HDR_OUTPUT_METADATA")
+                        .is_ok()
+            })
+    }
+
+    /// Tests `color` with a TEST_ONLY modeset commit and, if accepted, makes it pending.
+    pub fn use_color_state(&self, color: ColorState) -> Result<(), Error> {
+        self.set_color_state(color, true)
+    }
+
+    /// Makes `color` pending without the TEST_ONLY commit.
+    pub fn use_color_state_untested(&self, color: ColorState) -> Result<(), Error> {
+        self.set_color_state(color, false)
+    }
+
+    fn set_color_state(&self, color: ColorState, test: bool) -> Result<(), Error> {
+        if !self.active.load(Ordering::SeqCst) {
+            return Err(Error::DeviceInactive);
+        }
+
+        let current = self.state.read().unwrap();
+        let mut pending = self.pending.write().unwrap();
+        if pending.color == Some(color) {
+            return Ok(());
+        }
+
+        let prop_mapping = self.prop_mapping.read().unwrap();
+        let colorspace = self.resolve_colorspace(&prop_mapping, &pending.connectors, color.colorspace)?;
+        if color.hdr_metadata.is_some() {
+            for conn in pending.connectors.iter() {
+                prop_mapping.conn_prop_handle(*conn, "HDR_OUTPUT_METADATA")?;
+            }
+        }
+
+        let test_buffer = if test {
+            Some(self.create_test_buffer(pending.mode.size(), self.plane)?)
+        } else {
+            None
+        };
+
+        let hdr_blob: u64 = match color.hdr_metadata {
+            Some(metadata) => {
+                let blob = self
+                    .fd
+                    .create_property_blob(&metadata.to_bytes())
+                    .map_err(|source| {
+                        Error::Access(AccessError {
+                            errmsg: "Failed to create Property Blob for hdr metadata",
+                            dev: self.fd.dev_path(),
+                            source,
+                        })
+                    })?;
+                blob.into()
+            }
+            None => 0,
+        };
+        let raw = ColorRaw { colorspace, hdr_blob };
+
+        if let Some(test_buffer) = test_buffer.as_ref() {
+            let plane_state = PlaneState {
+                handle: self.plane,
+                config: Some(PlaneConfig {
+                    src: Rectangle::from_size(pending.mode.size().into()).to_f64(),
+                    dst: Rectangle::from_size(
+                        (pending.mode.size().0 as i32, pending.mode.size().1 as i32).into(),
+                    ),
+                    transform: Transform::Normal,
+                    alpha: 1.0,
+                    damage_clips: None,
+                    fb: test_buffer.fb,
+                    fence: None,
+                }),
+            };
+            let result = AtomicRequest::build_request(
+                &prop_mapping,
+                self.crtc,
+                Some(pending.blob),
+                pending.vrr,
+                Some(raw),
+                &pending.connectors,
+                [],
+                [&plane_state],
+            )
+            .and_then(|req| req.build())
+            .and_then(|req| {
+                self.fd
+                    .atomic_commit(
+                        AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
+                        req,
+                    )
+                    .map_err(|_| Error::TestFailed(self.crtc))
+            });
+            if let Err(err) = result {
+                self.destroy_hdr_blob(hdr_blob);
+                return Err(err);
+            }
+        }
+
+        // the previous pending blob is no longer needed, unless the current state still uses it
+        let old_blob = pending.color_raw.hdr_blob;
+        if old_blob != current.color_raw.hdr_blob {
+            self.destroy_hdr_blob(old_blob);
+        }
+
+        pending.color = Some(color);
+        pending.color_raw = raw;
+        Ok(())
+    }
+
+    /// Raw `Colorspace` value that all `connectors` agree on for `colorspace`.
+    fn resolve_colorspace(
+        &self,
+        prop_mapping: &PropMapping,
+        connectors: &HashSet<connector::Handle>,
+        colorspace: ConnectorColorspace,
+    ) -> Result<u64, Error> {
+        let mismatch = |conn: &connector::Handle| Error::UnknownProperty {
+            handle: (*conn).into(),
+            name: "Colorspace",
+        };
+
+        let mut resolved: Option<u64> = None;
+        for conn in connectors {
+            let raw = prop_mapping
+                .conn_prop_handle(*conn, "Colorspace")
+                .ok()
+                .and_then(|prop| self.colorspace_raw(prop, colorspace));
+            let raw = match raw {
+                Some(raw) => raw,
+                None if colorspace == ConnectorColorspace::Default => 0,
+                None => return Err(mismatch(conn)),
+            };
+            if resolved.is_some_and(|prev| prev != raw) {
+                return Err(mismatch(conn));
+            }
+            resolved = Some(raw);
+        }
+
+        Ok(resolved.unwrap_or(0))
+    }
+
+    /// Raw value of the `Colorspace` enum entry for `colorspace`, if the property has one.
+    fn colorspace_raw(&self, prop: property::Handle, colorspace: ConnectorColorspace) -> Option<u64> {
+        let info = self.fd.get_property(prop).ok()?;
+        let name = colorspace.kernel_name().as_bytes();
+        match info.value_type() {
+            ValueType::Enum(values) => {
+                let (raws, entries) = values.values();
+                entries
+                    .iter()
+                    .zip(raws.iter())
+                    .find(|(entry, _)| entry.name().to_bytes() == name)
+                    .map(|(_, raw)| *raw)
+            }
+            _ => None,
+        }
+    }
+
+    fn destroy_hdr_blob(&self, blob: u64) {
+        if blob != 0 {
+            // there is nothing we can do if that fails
+            let _ = self.fd.destroy_property_blob(blob);
+        }
     }
 
     pub fn vrr_supported(&self, conn: connector::Handle) -> Result<VrrSupport, Error> {
@@ -655,6 +877,7 @@ impl AtomicDrmSurface {
             self.crtc,
             Some(pending.blob),
             value,
+            Some(pending.color_raw),
             &pending.connectors,
             &[],
             [&plane_config],
@@ -725,6 +948,7 @@ impl AtomicDrmSurface {
             self.crtc,
             Some(pending.blob),
             pending.vrr,
+            Some(pending.color_raw),
             &pending_conns,
             removed,
             &*planes,
@@ -791,18 +1015,33 @@ impl AtomicDrmSurface {
 
         // test the new config and return the request if it would be accepted by the driver.
         let prop_mapping = self.prop_mapping.read().unwrap();
+        let without_modeset;
         let req = {
             let req = AtomicRequest::build_request(
                 &prop_mapping,
                 self.crtc,
                 Some(pending.blob),
                 pending.vrr,
+                Some(pending.color_raw),
                 &pending_conns,
                 removed,
                 &*planes,
             )?;
 
-            if let Err(err) = self.fd.atomic_commit(
+            // New HDR metadata on an output that stays in HDR does not need a
+            // modeset with every driver, and a modeset blanks the screen. Ask.
+            without_modeset = pending.changes_hdr_metadata_only(&current)
+                && match self.fd.atomic_commit(AtomicCommitFlags::TEST_ONLY, req.build()?) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        info!("New HDR metadata needs a modeset: {}", err);
+                        false
+                    }
+                };
+
+            if without_modeset {
+                req
+            } else if let Err(err) = self.fd.atomic_commit(
                 AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
                 req.build()?,
             ) {
@@ -822,34 +1061,51 @@ impl AtomicDrmSurface {
         };
 
         debug!("Setting screen: {:?}", req);
-        let result = self
-            .fd
-            .atomic_commit(
-                if event {
-                    // on the atomic api we can modeset and trigger a page_flip event on the same call!
-                    AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::ALLOW_MODESET
-                    // we also *should* not need to wait for completion, like with `set_crtc`,
-                    // because we have tested this exact commit already, so we do not expect any errors later down the line.
-                    //
-                    // but there is always an exception and `amdgpu` can fail in interesting ways with this flag set...
-                    // https://gitlab.freedesktop.org/drm/amd/-/issues?scope=all&utf8=%E2%9C%93&state=opened&search=drm_atomic_helper_wait_for_flip_done
-                    //
-                    // so we skip this flag:
-                    // AtomicCommitFlags::Nonblock,
-                } else {
-                    AtomicCommitFlags::ALLOW_MODESET
-                },
-                req.build()?,
-            )
-            .map_err(|source| {
-                Error::Access(AccessError {
-                    errmsg: "Error setting crtc",
-                    dev: self.fd.dev_path(),
-                    source,
-                })
-            });
+        // on the atomic api we can modeset and trigger a page_flip event on the same call!
+        //
+        // we also *should* not need to wait for completion, like with `set_crtc`,
+        // because we have tested this exact commit already, so we do not expect any errors later down the line.
+        //
+        // but there is always an exception and `amdgpu` can fail in interesting ways with this flag set...
+        // https://gitlab.freedesktop.org/drm/amd/-/issues?scope=all&utf8=%E2%9C%93&state=opened&search=drm_atomic_helper_wait_for_flip_done
+        //
+        // so we skip `AtomicCommitFlags::NONBLOCK`.
+        let event_flags = if event {
+            AtomicCommitFlags::PAGE_FLIP_EVENT
+        } else {
+            AtomicCommitFlags::empty()
+        };
+        let mut result = if without_modeset {
+            self.fd.atomic_commit(event_flags, req.build()?)
+        } else {
+            self.fd
+                .atomic_commit(event_flags | AtomicCommitFlags::ALLOW_MODESET, req.build()?)
+        };
+        if without_modeset {
+            match result.as_ref() {
+                Ok(()) => info!("New HDR metadata set without a modeset"),
+                Err(err) => {
+                    // the driver accepted the test and refuses the real thing
+                    warn!("New HDR metadata refused without a modeset ({}), using one", err);
+                    result = self
+                        .fd
+                        .atomic_commit(event_flags | AtomicCommitFlags::ALLOW_MODESET, req.build()?);
+                }
+            }
+        }
+        let result = result.map_err(|source| {
+            Error::Access(AccessError {
+                errmsg: "Error setting crtc",
+                dev: self.fd.dev_path(),
+                source,
+            })
+        });
 
         if result.is_ok() {
+            // the replaced HDR metadata blob is no longer used by the hardware
+            if current.color_raw.hdr_blob != pending.color_raw.hdr_blob {
+                self.destroy_hdr_blob(current.color_raw.hdr_blob);
+            }
             *current = pending.clone();
             for plane in planes.iter() {
                 if plane.config.is_some() {
@@ -884,6 +1140,7 @@ impl AtomicDrmSurface {
             self.crtc,
             None,
             self.state.read().unwrap().vrr,
+            None,
             [],
             [],
             &*planes,
@@ -974,6 +1231,7 @@ impl AtomicDrmSurface {
         let current = self.state.read().unwrap();
         for conn in current.connectors.iter() {
             req.reset_connector(*conn)?;
+            req.set_connector_color(*conn, ColorRaw::default())?;
         }
 
         // disable crtc
@@ -1022,6 +1280,26 @@ impl AtomicDrmSurface {
         let old_blob = std::mem::replace(&mut pending.blob, blob);
         let _ = self.fd.destroy_property_blob(old_blob.into());
 
+        // Same for the HDR metadata blob
+        let hdr_blob: u64 = match pending.color.and_then(|color| color.hdr_metadata) {
+            Some(metadata) => {
+                let blob = self
+                    .fd
+                    .create_property_blob(&metadata.to_bytes())
+                    .map_err(|source| {
+                        Error::Access(AccessError {
+                            errmsg: "Failed to create Property Blob for hdr metadata",
+                            dev: self.fd.dev_path(),
+                            source,
+                        })
+                    })?;
+                blob.into()
+            }
+            None => 0,
+        };
+        let old_hdr_blob = std::mem::replace(&mut pending.color_raw.hdr_blob, hdr_blob);
+        self.destroy_hdr_blob(old_hdr_blob);
+
         Ok(())
     }
 
@@ -1055,17 +1333,25 @@ impl Drop for TestBuffer {
 
 impl Drop for AtomicDrmSurface {
     fn drop(&mut self) {
-        if !self.active.load(Ordering::SeqCst) {
-            // the device is gone or we are on another tty
+        // read the blob ids first, `clear_state` forgets the current one
+        let current_blob = self.state.get_mut().unwrap().color_raw.hdr_blob;
+        let pending_blob = self.pending.get_mut().unwrap().color_raw.hdr_blob;
+
+        if self.active.load(Ordering::SeqCst) {
+            // otherwise the device is gone or we are on another tty
             // old state has been restored, we shouldn't touch it.
             // if we are on another tty the connectors will get disabled
             // by the device, when switching back
-            return;
+            let _guard = self.span.enter();
+            if let Err(err) = self.clear_state() {
+                warn!("Unable to clear state: {}", err);
+            }
         }
 
-        let _guard = self.span.enter();
-        if let Err(err) = self.clear_state() {
-            warn!("Unable to clear state: {}", err);
+        // destroy the HDR metadata blobs, current and pending may share one
+        self.destroy_hdr_blob(pending_blob);
+        if current_blob != pending_blob {
+            self.destroy_hdr_blob(current_blob);
         }
     }
 }
@@ -1117,6 +1403,112 @@ mod test {
     #[test]
     fn surface_is_send() {
         is_send::<AtomicDrmSurface>();
+    }
+
+    #[test]
+    fn hdr_metadata_only_change() {
+        use super::{ColorRaw, State};
+        use crate::backend::drm::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
+        use drm::control::property;
+        use std::collections::HashSet;
+
+        let hdr = |peak: u16| ColorState {
+            colorspace: ConnectorColorspace::Bt2020Rgb,
+            hdr_metadata: Some(HdrStaticMetadata {
+                eotf: HdrEotf::St2084Pq,
+                display_primaries: [(34000, 16000), (13250, 34500), (7500, 3000)],
+                white_point: (15635, 16450),
+                max_display_mastering_luminance: peak,
+                min_display_mastering_luminance: 0,
+                max_cll: peak,
+                max_fall: 0,
+            }),
+        };
+        let state = |color: Option<ColorState>, colorspace: u64, hdr_blob: u64| State {
+            active: true,
+            mode: unsafe { std::mem::zeroed() },
+            blob: property::Value::Unknown(0),
+            vrr: false,
+            connectors: HashSet::new(),
+            color,
+            color_raw: ColorRaw { colorspace, hdr_blob },
+        };
+
+        let current = state(Some(hdr(800)), 9, 40);
+        // another peak, HDR before and after
+        assert!(state(Some(hdr(700)), 9, 41).changes_hdr_metadata_only(&current));
+        // nothing changed
+        assert!(!state(Some(hdr(800)), 9, 40).changes_hdr_metadata_only(&current));
+        // HDR is switched off, or on
+        let sdr = state(Some(ColorState::default()), 0, 0);
+        assert!(!sdr.changes_hdr_metadata_only(&current));
+        assert!(!current.changes_hdr_metadata_only(&sdr));
+        // what the previous DRM master left is unknown
+        assert!(!state(Some(hdr(700)), 9, 41).changes_hdr_metadata_only(&state(None, 9, 40)));
+        // the colorspace changes as well
+        assert!(!state(Some(hdr(700)), 4, 41).changes_hdr_metadata_only(&current));
+        // something else changes with it
+        let mut vrr = state(Some(hdr(700)), 9, 41);
+        vrr.vrr = true;
+        assert!(!vrr.changes_hdr_metadata_only(&current));
+    }
+
+    #[test]
+    fn color_state_equality() {
+        use super::{ColorRaw, State};
+        use crate::backend::drm::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
+        use drm::control::property;
+        use std::collections::HashSet;
+
+        let state = |color: Option<ColorState>, color_raw: ColorRaw| State {
+            active: true,
+            mode: unsafe { std::mem::zeroed() },
+            blob: property::Value::Unknown(0),
+            vrr: false,
+            connectors: HashSet::new(),
+            color,
+            color_raw,
+        };
+        let metadata = HdrStaticMetadata {
+            eotf: HdrEotf::St2084Pq,
+            display_primaries: [(34000, 16000), (13250, 34500), (7500, 3000)],
+            white_point: (15635, 16450),
+            max_display_mastering_luminance: 1000,
+            min_display_mastering_luminance: 50,
+            max_cll: 1000,
+            max_fall: 400,
+        };
+        let hdr = ColorState {
+            colorspace: ConnectorColorspace::Bt2020Rgb,
+            hdr_metadata: Some(metadata),
+        };
+
+        let none = state(None, ColorRaw::default());
+        let default = state(Some(ColorState::default()), ColorRaw::default());
+        let hdr_state = state(Some(hdr), ColorRaw::default());
+
+        assert_ne!(none, default);
+        assert_ne!(default, hdr_state);
+        assert_eq!(
+            default,
+            state(
+                Some(ColorState::default()),
+                ColorRaw {
+                    colorspace: 3,
+                    hdr_blob: 7
+                }
+            )
+        );
+        assert_eq!(
+            hdr_state,
+            state(
+                Some(hdr),
+                ColorRaw {
+                    colorspace: 1,
+                    hdr_blob: 9
+                }
+            )
+        );
     }
 
     #[test]
@@ -1180,6 +1572,17 @@ impl<'a> AtomicRequest<'a> {
     fn reset_connector(&mut self, conn: connector::Handle) -> Result<(), Error> {
         let connector_props = self.connector_props.entry(conn).or_default();
         connector_props.insert("CRTC_ID", property::Value::CRTC(None));
+        Ok(())
+    }
+
+    fn set_connector_color(&mut self, conn: connector::Handle, raw: ColorRaw) -> Result<(), Error> {
+        let connector_props = self.connector_props.entry(conn).or_default();
+        if self.mapping.conn_prop_handle(conn, "Colorspace").is_ok() {
+            connector_props.insert("Colorspace", property::Value::UnsignedRange(raw.colorspace));
+        }
+        if self.mapping.conn_prop_handle(conn, "HDR_OUTPUT_METADATA").is_ok() {
+            connector_props.insert("HDR_OUTPUT_METADATA", property::Value::Blob(raw.hdr_blob));
+        }
         Ok(())
     }
 
@@ -1382,6 +1785,18 @@ impl<'a> AtomicRequest<'a> {
             self.mapping.conn_prop_handle(conn, "CRTC_ID")?,
             property::Value::CRTC(None),
         );
+        Ok(())
+    }
+
+    fn set_connector_color(&mut self, conn: connector::Handle, raw: ColorRaw) -> Result<(), Error> {
+        if let Ok(prop) = self.mapping.conn_prop_handle(conn, "Colorspace") {
+            self.request
+                .add_property(conn, prop, property::Value::UnsignedRange(raw.colorspace));
+        }
+        if let Ok(prop) = self.mapping.conn_prop_handle(conn, "HDR_OUTPUT_METADATA") {
+            self.request
+                .add_property(conn, prop, property::Value::Blob(raw.hdr_blob));
+        }
         Ok(())
     }
 
@@ -1643,6 +2058,7 @@ impl<'a> AtomicRequest<'a> {
         crtc: crtc::Handle,
         blob: Option<property::Value<'static>>,
         vrr: bool,
+        color: Option<ColorRaw>,
         connectors: impl IntoIterator<Item = &'a connector::Handle>,
         removed_connectors: impl IntoIterator<Item = &'a connector::Handle>,
         planes: impl IntoIterator<Item = &'a PlaneState<'a>>,
@@ -1652,9 +2068,19 @@ impl<'a> AtomicRequest<'a> {
         // requests consist out of a set of properties and their new values
         // for different drm objects (crtc, plane, connector, ...).
 
+        // the connectors are walked twice (crtc_id and colour properties)
+        let connectors = connectors.into_iter().collect::<Vec<_>>();
+
         // for every connector that is new, we need to set our crtc_id
-        for conn in connectors {
-            req.set_connector(*conn, crtc)?;
+        for conn in &connectors {
+            req.set_connector(**conn, crtc)?;
+        }
+
+        // and the colour signalling, if requested
+        if let Some(color) = color {
+            for conn in &connectors {
+                req.set_connector_color(**conn, color)?;
+            }
         }
 
         // for every connector that got removed, we need to set no crtc_id.

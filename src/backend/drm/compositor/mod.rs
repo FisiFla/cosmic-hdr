@@ -178,7 +178,7 @@ use super::{
     DrmSurface, Framebuffer, PlaneClaim, PlaneInfo, Planes,
     error::AccessError,
     exporter::{ExportBuffer, ExportFramebuffer, gbm::GbmFramebufferExporter, gbm::NodeFilter},
-    surface::VrrSupport,
+    surface::{ColorState, ConnectorColorspace, VrrSupport},
 };
 
 mod elements;
@@ -2743,6 +2743,37 @@ where
     /// used without a modeset on the attached connectors.
     pub fn use_vrr(&mut self, vrr: bool) -> FrameResult<(), A, F> {
         self.surface.use_vrr(vrr).map_err(FrameError::DrmError)
+    }
+
+    /// Colour state that will be used by the next commit.
+    ///
+    /// See [`DrmSurface::color_state`] for more details.
+    pub fn color_state(&self) -> ColorState {
+        self.surface.color_state()
+    }
+
+    /// Returns whether every connector of this surface supports the given colourspace
+    /// and HDR metadata.
+    ///
+    /// See [`DrmSurface::color_state_supported`] for more details.
+    pub fn color_state_supported(&self, colorspace: ConnectorColorspace) -> bool {
+        self.surface.color_state_supported(colorspace)
+    }
+
+    /// Tries to set the colour state for the next frame, validated with a test commit.
+    ///
+    /// See [`DrmSurface::use_color_state`] for more details.
+    pub fn use_color_state(&mut self, color: ColorState) -> FrameResult<(), A, F> {
+        self.surface.use_color_state(color).map_err(FrameError::DrmError)
+    }
+
+    /// Sets the colour state for the next frame without testing it first.
+    ///
+    /// See [`DrmSurface::use_color_state_untested`] for more details.
+    pub fn use_color_state_untested(&mut self, color: ColorState) -> FrameResult<(), A, F> {
+        self.surface
+            .use_color_state_untested(color)
+            .map_err(FrameError::DrmError)
     }
 
     /// Set the [`DebugFlags`] to use

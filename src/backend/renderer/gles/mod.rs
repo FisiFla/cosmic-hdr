@@ -50,7 +50,7 @@ use crate::{
     backend::{
         allocator::{
             Buffer, Format, Fourcc,
-            dmabuf::{Dmabuf, WeakDmabuf},
+            dmabuf::{Dmabuf, WeakDmabuf, YuvHints},
             format::{FormatSet, get_bpp, get_opaque, has_alpha},
         },
         egl::{
@@ -406,7 +406,8 @@ pub struct GlesRenderer {
 
     // caches
     buffers: Vec<GlesBuffer>,
-    dmabuf_cache: HashMap<WeakDmabuf, GlesTexture>,
+    // with the hints the texture was imported with
+    dmabuf_cache: HashMap<WeakDmabuf, (GlesTexture, YuvHints)>,
     vbos: [ffi::types::GLuint; 2],
     vertices: Vec<f32>,
     non_opaque_damage: Vec<Rectangle<i32, Physical>>,
@@ -1319,7 +1320,8 @@ impl ImportDma for GlesRenderer {
                 egl_images: Some(vec![image]),
                 destruction_callback_sender: self.gles_cleanup().sender.clone(),
             }));
-            self.dmabuf_cache.insert(buffer.weak(), texture.clone());
+            self.dmabuf_cache
+                .insert(buffer.weak(), (texture.clone(), buffer.yuv_hints()));
             Ok(texture)
         })
     }
@@ -1339,9 +1341,13 @@ impl ImportDmaWl for GlesRenderer {}
 impl GlesRenderer {
     #[profiling::function]
     fn existing_dmabuf_texture(&self, buffer: &Dmabuf) -> Result<Option<GlesTexture>, GlesError> {
-        let Some(texture) = self.dmabuf_cache.get(&buffer.weak()) else {
+        let Some((texture, hints)) = self.dmabuf_cache.get(&buffer.weak()) else {
             return Ok(None);
         };
+        if *hints != buffer.yuv_hints() {
+            // the conversion is part of the EGLImage: import again
+            return Ok(None);
+        }
 
         trace!("Re-using texture {:?} for {:?}", texture.0.texture, buffer);
         if let Some(egl_images) = texture.0.egl_images.as_ref() {

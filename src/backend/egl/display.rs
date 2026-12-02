@@ -24,7 +24,10 @@ use crate::backend::egl::EGLDevice;
 use crate::backend::egl::{BufferAccessError, EGLBuffer, Format};
 use crate::{
     backend::{
-        allocator::{Buffer as _, Format as DrmFormat, Fourcc, Modifier, dmabuf::Dmabuf},
+        allocator::{
+            Buffer as _, Format as DrmFormat, Fourcc, Modifier,
+            dmabuf::{ChromaSiting, Dmabuf, YuvColorSpace, YuvHints, YuvRange},
+        },
         egl::{
             EGLError, Error,
             context::{GlAttributes, PixelFormatRequirements},
@@ -741,9 +744,27 @@ impl EGLDisplay {
     }
 
     /// Imports a [`Dmabuf`] as an [`EGLImage`]
+    ///
+    /// The dmabuf's [`YuvHints`] are passed to the driver. Should the import
+    /// fail with them, it is tried once more without: a picture converted the
+    /// driver's way is better than none.
     #[instrument(level = "trace", skip(self), parent = &self.span, err)]
     #[profiling::function]
     pub fn create_image_from_dmabuf(&self, dmabuf: &Dmabuf) -> Result<EGLImage, Error> {
+        let hints = dmabuf.yuv_hints();
+        match self.create_image_from_dmabuf_with(dmabuf, hints) {
+            Err(err) if !hints.is_empty() => {
+                debug!(
+                    ?hints,
+                    "Import of a dmabuf with YUV hints failed ({err}), trying without"
+                );
+                self.create_image_from_dmabuf_with(dmabuf, YuvHints::default())
+            }
+            result => result,
+        }
+    }
+
+    fn create_image_from_dmabuf_with(&self, dmabuf: &Dmabuf, hints: YuvHints) -> Result<EGLImage, Error> {
         if !self.extensions.has_image_base && !self.extensions.has_import_dmabuf {
             return Err(Error::EglExtensionNotSupported(&[
                 "EGL_KHR_image_base",
@@ -824,6 +845,7 @@ impl EGLDisplay {
             }
         }
 
+        out.extend(yuv_hint_attributes(hints));
         out.push(ffi::egl::NONE as i32);
 
         unsafe {
@@ -875,6 +897,44 @@ impl EGLDisplay {
         });
         Ok(reader)
     }
+}
+
+/// The attributes of `EGL_EXT_image_dma_buf_import` that carry `hints`
+fn yuv_hint_attributes(hints: YuvHints) -> Vec<c_int> {
+    let siting = |siting| match siting {
+        ChromaSiting::Zero => ffi::egl::YUV_CHROMA_SITING_0_EXT,
+        ChromaSiting::Half => ffi::egl::YUV_CHROMA_SITING_0_5_EXT,
+    };
+    let pairs = [
+        (
+            ffi::egl::YUV_COLOR_SPACE_HINT_EXT,
+            hints.color_space.map(|space| match space {
+                YuvColorSpace::Bt601 => ffi::egl::ITU_REC601_EXT,
+                YuvColorSpace::Bt709 => ffi::egl::ITU_REC709_EXT,
+                YuvColorSpace::Bt2020 => ffi::egl::ITU_REC2020_EXT,
+            }),
+        ),
+        (
+            ffi::egl::SAMPLE_RANGE_HINT_EXT,
+            hints.range.map(|range| match range {
+                YuvRange::Full => ffi::egl::YUV_FULL_RANGE_EXT,
+                YuvRange::Limited => ffi::egl::YUV_NARROW_RANGE_EXT,
+            }),
+        ),
+        (
+            ffi::egl::YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT,
+            hints.horizontal_siting.map(siting),
+        ),
+        (
+            ffi::egl::YUV_CHROMA_VERTICAL_SITING_HINT_EXT,
+            hints.vertical_siting.map(siting),
+        ),
+    ];
+    pairs
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| [name as c_int, value as c_int]))
+        .flatten()
+        .collect()
 }
 
 fn get_dmabuf_formats(
@@ -1276,5 +1336,41 @@ impl DamageSupport {
     /// Returns true, if any valid combination of required extensions was found.
     pub fn supported(&self) -> bool {
         self != &DamageSupport::No
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_yuv_hints_no_attributes() {
+        assert!(yuv_hint_attributes(YuvHints::default()).is_empty());
+    }
+
+    #[test]
+    fn yuv_hints_become_the_extension_s_attributes() {
+        // The values are those of EGL_EXT_image_dma_buf_import.
+        let hints = YuvHints {
+            color_space: Some(YuvColorSpace::Bt2020),
+            range: Some(YuvRange::Limited),
+            horizontal_siting: Some(ChromaSiting::Zero),
+            vertical_siting: Some(ChromaSiting::Half),
+        };
+        assert_eq!(
+            yuv_hint_attributes(hints),
+            [0x327B, 0x3281, 0x327C, 0x3283, 0x327D, 0x3284, 0x327E, 0x3285]
+        );
+        let hints = YuvHints {
+            color_space: Some(YuvColorSpace::Bt601),
+            range: Some(YuvRange::Full),
+            ..Default::default()
+        };
+        assert_eq!(yuv_hint_attributes(hints), [0x327B, 0x327F, 0x327C, 0x3282]);
+        let hints = YuvHints {
+            color_space: Some(YuvColorSpace::Bt709),
+            ..Default::default()
+        };
+        assert_eq!(yuv_hint_attributes(hints), [0x327B, 0x3280]);
     }
 }

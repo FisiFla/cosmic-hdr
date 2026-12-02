@@ -9,6 +9,7 @@ use drm::control::{Device as ControlDevice, Mode, connector, crtc, framebuffer, 
 use libc::dev_t;
 
 pub(super) mod atomic;
+mod color;
 #[cfg(feature = "backend_gbm")]
 pub(super) mod gbm;
 pub(super) mod legacy;
@@ -20,6 +21,8 @@ use crate::utils::DevPath;
 use crate::utils::{Buffer, Physical, Point, Rectangle, Transform};
 use atomic::AtomicDrmSurface;
 use legacy::LegacyDrmSurface;
+
+pub use color::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
 
 /// An open crtc + plane combination that can be used for scan-out
 #[derive(Debug)]
@@ -348,6 +351,61 @@ impl DrmSurface {
                     Ok(())
                 }
             }
+        }
+    }
+
+    /// Colour state that will be used by the next commit.
+    ///
+    /// Note: This will always return the default state for the legacy DRM api.
+    pub fn color_state(&self) -> ColorState {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.color_state(),
+            DrmSurfaceInternal::Legacy(_) => ColorState::default(),
+        }
+    }
+
+    /// Returns whether every connector of this surface supports the given `Colorspace`
+    /// and `HDR_OUTPUT_METADATA`.
+    ///
+    /// Note: This will always return `false` if the underlying implementation is using the
+    /// legacy DRM api.
+    pub fn color_state_supported(&self, colorspace: ConnectorColorspace) -> bool {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.color_state_supported(colorspace),
+            DrmSurfaceInternal::Legacy(_) => false,
+        }
+    }
+
+    /// Tries to set the colour state for the next commit, validated with a test commit.
+    ///
+    /// Setting [`ColorState::default`] is a no-op on legacy DRM. Any other state returns
+    /// [`Error::UnknownProperty`] on legacy DRM.
+    pub fn use_color_state(&self, color: ColorState) -> Result<(), Error> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.use_color_state(color),
+            DrmSurfaceInternal::Legacy(_) => self.legacy_color_state(color),
+        }
+    }
+
+    /// Sets the colour state for the next commit without testing it first.
+    ///
+    /// The caller must handle a failing [`commit`](DrmSurface::commit) itself.
+    /// Behaves like [`DrmSurface::use_color_state`] on legacy DRM.
+    pub fn use_color_state_untested(&self, color: ColorState) -> Result<(), Error> {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.use_color_state_untested(color),
+            DrmSurfaceInternal::Legacy(_) => self.legacy_color_state(color),
+        }
+    }
+
+    fn legacy_color_state(&self, color: ColorState) -> Result<(), Error> {
+        if color == ColorState::default() {
+            Ok(())
+        } else {
+            Err(Error::UnknownProperty {
+                handle: self.crtc.into(),
+                name: "Colorspace",
+            })
         }
     }
 
