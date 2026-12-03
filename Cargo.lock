@@ -1454,6 +1454,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cosmic-hdr-applet"
+version = "0.1.0"
+dependencies = [
+ "cosmic-config",
+ "libcosmic",
+ "ron",
+ "serde",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "cosmic-idle-config"
 version = "1.11.0"
 source = "git+https://github.com/pop-os/cosmic-idle#6d6f07af60bb307882cdcbd0bda0a6fc76bd0df3"
@@ -4560,6 +4573,7 @@ dependencies = [
  "cosmic-config",
  "cosmic-freedesktop-icons",
  "cosmic-launch",
+ "cosmic-panel-config",
  "cosmic-settings-config",
  "cosmic-settings-daemon-zbus",
  "cosmic-theme",

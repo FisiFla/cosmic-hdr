@@ -1,0 +1,23 @@
+[package]
+name = "cosmic-hdr-applet"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "COSMIC panel applet: switch HDR on per display and set its SDR brightness"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+cosmic-config.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tokio = { workspace = true, features = ["time"] }
+
+[dependencies.libcosmic]
+git = "https://github.com/pop-os/libcosmic"
+default-features = false
+features = ["applet-token", "tokio", "dbus-config"]
+
+[dev-dependencies]
+ron.workspace = true

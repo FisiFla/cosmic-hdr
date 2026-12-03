@@ -637,6 +637,37 @@ vrr = Variable refresh rate
     .auto = Automatic
     .disabled = Disabled
 
+hdr = High dynamic range
+    .enable = HDR
+    .sdr-brightness = SDR brightness
+    .peak-brightness = Peak brightness
+    .sdr-gamut = SDR color intensity
+    .nits = { $value } nits
+    .percent = { $value } %
+    .peak-automatic = Automatic
+    .calibrate = Calibrate…
+    .calibrate-title = Calibrate peak brightness
+    .calibrate-body = Switch the display's own tone mapping off first (LG: HDR Game mode with HGiG, or Dynamic Tone Mapping off). A white square appears on this display, with a second square inside it. Left and Right change the brightness of the inner square. Go up until the inner square can just no longer be told from the outer one, then press Enter. Q or Esc leave the peak brightness as it was.
+    .calibrate-start = Start
+    .calibrate-running = Calibration is running on this display.
+    .calibrate-needs-mpv = Calibration shows its pattern with mpv, which is not installed.
+    .calibrate-failed = cosmic-hdr could not calibrate the display. Run “cosmic-hdr calibrate” in a terminal for details.
+    .calibrate-not-found = The cosmic-hdr command was not found, so the display cannot be calibrated.
+    .refused = HDR could not be switched on for this display. Run “cosmic-hdr report” in a terminal for details.
+    .no-connector-support = This display supports HDR, but the graphics driver does not offer HDR on this port.
+    .unreadable = The stored HDR settings cannot be read, so they are not changed here. Run “cosmic-hdr” in a terminal for details.
+    .icc-profile = Color profile
+    .icc-none = None
+    .icc-in-use = { $label } — in use
+    .icc-not-while-hdr = { $label } — not used while HDR is on
+    .icc-not-used = { $label } — not used: { $error }
+    .icc-choose = Choose…
+    .icc-remove = Remove
+    .icc-dialog = Choose a color profile
+    .icc-filter = Color profiles
+    .icc-failed = cosmic-hdr could not change the color profile. Run “cosmic-hdr” in a terminal for details.
+    .icc-not-found = The cosmic-hdr command was not found, so the color profile cannot be changed.
+
 scheduling = Scheduling
     .manual = Manual schedule
 
