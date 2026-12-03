@@ -204,23 +204,57 @@ pub fn interface_name(device: &impl ControlDevice, connector: connector::Handle)
 }
 
 pub fn edid_info(device: &impl ControlDevice, connector: connector::Handle) -> Result<Info> {
+    let blob = edid_blob(device, connector)?;
+    Info::parse_edid(&blob).context("Unable to parse edid")
+}
+
+/// The raw EDID of the display on `connector`.
+pub fn edid_blob(device: &impl ControlDevice, connector: connector::Handle) -> Result<Vec<u8>> {
     let edid_prop = get_prop(device, connector, "EDID")?;
     let edid_info = device.get_property(edid_prop)?;
 
-    let mut edid = None;
     let props = device.get_properties(connector)?;
     let (ids, vals) = props.as_props_and_values();
     for (&id, &val) in ids.iter().zip(vals.iter()) {
         if id == edid_prop {
-            if let property::Value::Blob(edid_blob) = edid_info.value_type().convert_value(val) {
-                let blob = device.get_property_blob(edid_blob)?;
-                edid = Some(Info::parse_edid(&blob).context("Unable to parse edid")?);
+            if let property::Value::Blob(edid_blob) = edid_info.value_type().convert_value(val)
+                && edid_blob != 0
+            {
+                return Ok(device.get_property_blob(edid_blob)?);
             }
             break;
         }
     }
 
-    edid.ok_or(anyhow!("No EDID found"))
+    Err(anyhow!("No EDID found"))
+}
+
+/// Whether `connector` can announce HDR10: it has `Colorspace` with an entry
+/// named `BT2020_RGB`, and `HDR_OUTPUT_METADATA`.
+pub fn connector_supports_hdr(device: &impl ControlDevice, connector: connector::Handle) -> bool {
+    let Ok(props) = device.get_properties(connector) else {
+        return false;
+    };
+    let (ids, _) = props.as_props_and_values();
+    let (mut colorspace, mut metadata) = (false, false);
+    for &id in ids {
+        let Ok(info) = device.get_property(id) else {
+            continue;
+        };
+        match info.name().to_str() {
+            Ok("Colorspace") => {
+                if let property::ValueType::Enum(values) = info.value_type() {
+                    let (_, entries) = values.values();
+                    colorspace = entries
+                        .iter()
+                        .any(|entry| entry.name().to_str() == Ok("BT2020_RGB"));
+                }
+            }
+            Ok("HDR_OUTPUT_METADATA") => metadata = true,
+            _ => {}
+        }
+    }
+    colorspace && metadata
 }
 
 pub fn get_prop(
@@ -346,6 +380,30 @@ pub fn clear_gamma(dev: &impl ControlDevice, crtc: crtc::Handle) -> Result<()> {
     };
     dev.set_property(crtc, prop, property::Value::Blob(0u64).into())
         .map_err(Into::<anyhow::Error>::into)
+}
+
+/// Clears the colour blobs (`DEGAMMA_LUT`, `CTM`, `GAMMA_LUT`) another DRM
+/// master left on a CRTC.
+///
+/// They survive a change of master and none of the compositor's own commits
+/// touch them, so a table loaded by another session or tool would keep bending
+/// everything sent to this CRTC, PQ included.
+pub fn clear_color_pipeline(dev: &impl ControlDevice, crtc: crtc::Handle) -> Result<()> {
+    let props = dev.get_properties(crtc)?;
+    let (handles, values) = props.as_props_and_values();
+    for (&prop, &val) in handles.iter().zip(values.iter()) {
+        if val == 0 {
+            continue;
+        }
+        let info = dev.get_property(prop)?;
+        if matches!(
+            info.name().to_str(),
+            Ok("DEGAMMA_LUT" | "CTM" | "GAMMA_LUT")
+        ) {
+            dev.set_property(crtc, prop, property::Value::Blob(0u64).into())?;
+        }
+    }
+    Ok(())
 }
 
 pub fn panel_orientation(dev: &impl ControlDevice, conn: connector::Handle) -> Result<Transform> {

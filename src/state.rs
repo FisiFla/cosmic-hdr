@@ -16,6 +16,8 @@ use crate::{
         handlers::{data_device::get_dnd_icon, image_copy_capture::SessionHolder},
         protocols::{
             a11y::A11yState,
+            color_management::ColorManagementState,
+            color_representation::ColorRepresentationState,
             corner_radius::CornerRadiusState,
             drm::WlDrmState,
             image_capture_source::CosmicImageCaptureSourceState,
@@ -34,6 +36,7 @@ use crate::{
 use anyhow::Context;
 use calloop::RegistrationToken;
 use cosmic_comp_config::output::comp::{OutputConfig, OutputState};
+use cosmic_config::ConfigSet;
 use i18n_embed::{
     DesktopLanguageRequester,
     fluent::{FluentLanguageLoader, fluent_language_loader},
@@ -278,6 +281,8 @@ pub struct Common {
 
     // wayland state
     pub compositor_state: CompositorState,
+    pub color_management_state: ColorManagementState,
+    pub color_representation_state: ColorRepresentationState,
     pub corner_radius_state: CornerRadiusState,
     pub data_device_state: DataDeviceState,
     pub dmabuf_state: DmabufState,
@@ -450,6 +455,27 @@ impl BackendData {
             BackendData::Winit(winit) => Ok(RendererRef::Glow(winit.backend.renderer())),
             BackendData::X11(x11) => Ok(RendererRef::Glow(&mut x11.renderer)),
             _ => unreachable!("No backend set when getting offscreen renderer"),
+        }
+    }
+
+    /// Takes over a changed `hdr_outputs` config.
+    pub fn hdr_config_changed(
+        &mut self,
+        config: &std::collections::HashMap<String, cosmic_comp_config::HdrOutputConfig>,
+    ) {
+        if crate::backend::kms::hdr::set_config(config)
+            && let BackendData::Kms(state) = self
+        {
+            state.hdr_config_changed();
+        }
+    }
+
+    /// Takes over a changed `icc_outputs` config.
+    pub fn icc_config_changed(&mut self, config: &std::collections::HashMap<String, String>) {
+        if crate::backend::kms::icc::set_config(config)
+            && let BackendData::Kms(state) = self
+        {
+            state.hdr_config_changed();
         }
     }
 
@@ -658,6 +684,27 @@ fn client_not_sandboxed(client: &Client) -> bool {
 }
 
 impl State {
+    /// Moves HDR settings stored under a connector name to the id of the
+    /// display connected there (see `hdr::migrated`), writes the config back
+    /// when that moved something and applies it. KMS only.
+    pub fn migrate_hdr_config(&mut self) {
+        let ids = match &self.backend {
+            BackendData::Kms(kms) => kms.hdr_display_ids(),
+            _ => return,
+        };
+        let Some(new) =
+            crate::backend::kms::hdr::migrated(&self.common.config.cosmic_conf.hdr_outputs, &ids)
+        else {
+            return;
+        };
+        if let Err(err) = self.common.config.cosmic_helper.set("hdr_outputs", &new) {
+            warn!(target: "cosmic_comp::hdr", "Unable to write hdr_outputs: {}", err);
+        }
+        self.common.config.cosmic_conf.hdr_outputs = new;
+        self.backend
+            .hdr_config_changed(&self.common.config.cosmic_conf.hdr_outputs);
+    }
+
     pub fn new(
         dh: &DisplayHandle,
         socket: OsString,
@@ -675,6 +722,8 @@ impl State {
         let clock = Clock::new();
         let config = Config::load(&handle, kiosk_command.is_some());
         let compositor_state = CompositorState::new::<Self>(dh);
+        let color_management_state = ColorManagementState::new::<Self>(dh);
+        let color_representation_state = ColorRepresentationState::new::<Self>(dh);
         let corner_radius_state = CornerRadiusState::new::<Self>(dh);
         let data_device_state = DataDeviceState::new::<Self>(dh);
         let dmabuf_state = DmabufState::new();
@@ -800,6 +849,8 @@ impl State {
                 theme: cosmic::theme::system_preference(),
 
                 compositor_state,
+                color_management_state,
+                color_representation_state,
                 corner_radius_state,
                 data_device_state,
                 dmabuf_state,

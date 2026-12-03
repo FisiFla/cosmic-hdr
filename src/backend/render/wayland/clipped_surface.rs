@@ -2,7 +2,7 @@
 
 use std::borrow::{Borrow, BorrowMut};
 
-use glam::{Affine2, Mat3, Vec2};
+use glam::{Affine2, Mat3, Vec2, Vec3};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::{
     backend::renderer::{
@@ -17,7 +17,10 @@ use smithay::{
     utils::user_data::UserDataMap,
 };
 
-use crate::backend::render::element::AsGlowRenderer;
+use crate::backend::render::{
+    color::{self, SurfaceColor},
+    element::AsGlowRenderer,
+};
 
 pub static CLIPPING_SHADER: &str = include_str!("../shaders/clipped_surface.frag");
 pub struct ClippingShader(pub GlesTexProgram);
@@ -40,6 +43,10 @@ pub struct ClippedSurfaceRenderElement<R: Renderer> {
     program: GlesTexProgram,
     radius: [u8; 4],
     geometry: Rectangle<f64, Logical>,
+    /// Whether the surface is clipped to `geometry` and `radius` at all. An
+    /// element can also exist for the colour stage alone.
+    clip: bool,
+    color: Option<SurfaceColor>,
     uniforms: Vec<Uniform<'static>>,
 }
 
@@ -53,10 +60,13 @@ where
         scale: Scale<f64>,
         geometry: Rectangle<f64, Logical>,
         radius: [u8; 4],
+        clip: bool,
+        color: Option<SurfaceColor>,
     ) -> Self
     where
         R: AsGlowRenderer,
     {
+        let radius = if clip { radius } else { [0; 4] };
         let elem_geo = elem.geometry(scale);
         let geo: Rectangle<i32, Physical> = geometry.to_physical_precise_round(scale);
         let buf_size = elem.buffer_size();
@@ -90,9 +100,12 @@ where
             (view.src.loc.y / buf_size.h as f64) as f32,
         ));
 
-        let input_to_geo = Mat3::from(
-            transform_matrix * geo_scale * geo_translation * buf_scale * buf_translation,
-        );
+        let input_to_geo = if clip {
+            Mat3::from(transform_matrix * geo_scale * geo_translation * buf_scale * buf_translation)
+        } else {
+            // every texel lands on the centre of the geometry: nothing is clipped
+            Mat3::from_cols(Vec3::ZERO, Vec3::ZERO, Vec3::new(0.5, 0.5, 1.0))
+        };
 
         let uniforms = vec![
             Uniform::new("geo_size", (geometry.size.w as f32, geometry.size.h as f32)),
@@ -120,6 +133,8 @@ where
             program: ClippingShader::get(renderer),
             radius,
             geometry,
+            clip,
+            color,
             uniforms,
         }
     }
@@ -181,7 +196,11 @@ where
     }
 
     fn current_commit(&self) -> CommitCounter {
-        self.inner.current_commit()
+        let commit = self.inner.current_commit();
+        match &self.color {
+            Some(color) => color.commit(commit),
+            None => commit,
+        }
     }
 
     fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
@@ -202,7 +221,14 @@ where
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
         // FIXME: radius changes need to cause damage.
+        let commit = match &self.color {
+            Some(color) => color.inner_commit(commit),
+            None => commit,
+        };
         let damage = self.inner.damage_since(scale, commit);
+        if !self.clip {
+            return damage;
+        }
 
         // Intersect with geometry, since we're clipping by it.
         let mut geo = self.geometry.to_physical_precise_round(scale);
@@ -215,6 +241,9 @@ where
 
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         let regions = self.inner.opaque_regions(scale);
+        if !self.clip {
+            return regions;
+        }
 
         // Intersect with geometry, since we're clipping by it.
         let mut geo = self.geometry.to_physical_precise_round(scale);
@@ -259,8 +288,14 @@ where
         opaque_regions: &[Rectangle<i32, Physical>],
         cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
+        // the colour uniforms depend on the target of the frame, which is only
+        // certain while drawing
+        let mut uniforms = self.uniforms.clone();
+        uniforms.extend(color::uniforms(
+            self.color.as_ref().and_then(|color| color.decode.as_ref()),
+        ));
         BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))
-            .override_default_tex_program(self.program.clone(), self.uniforms.clone());
+            .override_default_tex_program(self.program.clone(), uniforms);
         self.inner
             .draw(frame, src, dst, damage, opaque_regions, cache)?;
         BorrowMut::<GlesFrame>::borrow_mut(<R as AsGlowRenderer>::glow_frame_mut(frame))

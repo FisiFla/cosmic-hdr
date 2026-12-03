@@ -60,7 +60,9 @@ use std::{
 };
 
 mod device;
-mod drm_helpers;
+pub(crate) mod drm_helpers;
+pub mod hdr;
+pub mod icc;
 pub mod render;
 mod surface;
 use device::*;
@@ -713,9 +715,56 @@ impl State {
     }
 }
 
+/// Number of the virtual terminal in the foreground.
+fn active_vt() -> Option<i32> {
+    std::fs::read_to_string("/sys/class/tty/tty0/active")
+        .ok()?
+        .trim()
+        .strip_prefix("tty")?
+        .parse()
+        .ok()
+}
+
 impl KmsState {
-    pub fn switch_vt(&mut self, num: i32) -> Result<(), anyhow::Error> {
-        self.session.change_vt(num).map_err(Into::into)
+    pub fn switch_vt(
+        &mut self,
+        num: i32,
+        loop_handle: &LoopHandle<'static, State>,
+    ) -> Result<(), anyhow::Error> {
+        // Whoever is DRM master next inherits the state of the connectors, and
+        // most of them never touch the colour properties. logind takes master
+        // away before we hear about the switch, so outputs with HDR signalling
+        // are taken down here, while that is still possible. They come back
+        // like every other output once the session is resumed.
+        let mut taken_down = false;
+        if active_vt() != Some(num) {
+            for device in self.drm_devices.values_mut() {
+                for surface in device.inner.surfaces.values_mut() {
+                    if surface.is_active() && hdr::engaged(&surface.output) {
+                        surface.suspend();
+                        taken_down = true;
+                    }
+                }
+            }
+        }
+
+        let res = self.session.change_vt(num).map_err(Into::into);
+
+        if taken_down {
+            // If the switch does not happen after all, nothing would bring the
+            // outputs back.
+            let timer = Timer::from_duration(Duration::from_secs(2));
+            let _ = loop_handle.insert_source(timer, |_, _, state| {
+                if state.backend.kms().session.is_active()
+                    && let Err(err) = state.refresh_output_config()
+                {
+                    warn!("Unable to restore outputs after a VT switch: {}", err);
+                }
+                TimeoutAction::Drop
+            });
+        }
+
+        res
     }
 
     pub fn dmabuf_imported(
@@ -799,6 +848,57 @@ impl KmsState {
             .find(|dev| dev.inner.surfaces.values().any(|s| s.output == *output))
             .map(|dev| &dev.inner.render_node)
             .copied()
+    }
+
+    /// Takes down every output that has HDR signalling, for shutdown.
+    ///
+    /// Has to run while the session still is DRM master, dropping the surface
+    /// then resets the colour properties of the connector.
+    pub fn drop_hdr_surfaces(&mut self) {
+        for device in self.drm_devices.values_mut() {
+            let crtcs = device
+                .inner
+                .surfaces
+                .iter()
+                .filter(|(_, surface)| hdr::engaged(&surface.output))
+                .map(|(crtc, _)| *crtc)
+                .collect::<Vec<_>>();
+            for crtc in crtcs {
+                if let Some(surface) = device.inner.surfaces.remove(&crtc) {
+                    surface.drop_and_join();
+                }
+            }
+        }
+    }
+
+    /// The HDR config changed, let every output re-evaluate what it should be doing.
+    pub fn hdr_config_changed(&mut self) {
+        for device in self.drm_devices.values_mut() {
+            for surface in device.inner.surfaces.values_mut() {
+                surface.hdr_changed();
+            }
+        }
+        // what the config stands for is part of the report, also where no
+        // output changes what it does
+        self.publish_hdr_state();
+    }
+
+    /// Brings the `hdr_state` state key up to date with the outputs.
+    pub fn publish_hdr_state(&self) {
+        hdr::publish(
+            self.drm_devices
+                .values()
+                .flat_map(|device| device.inner.outputs.values()),
+        );
+    }
+
+    /// (connector name, display id) of each connected output, see [`hdr::migrated`].
+    pub fn hdr_display_ids(&self) -> Vec<(String, Option<String>)> {
+        hdr::connected_ids(
+            self.drm_devices
+                .values()
+                .flat_map(|device| device.inner.outputs.values()),
+        )
     }
 
     pub fn update_screen_filter(&mut self, screen_filter: &ScreenFilter) -> Result<()> {
@@ -1159,6 +1259,16 @@ impl KmsGuard<'_> {
                             planes.cursor = vec![];
                         }
 
+                        // Whoever was DRM master since this CRTC last had a
+                        // surface may have left a gamma table or CTM on it.
+                        if let Err(err) = drm_helpers::clear_color_pipeline(drm.device(), *crtc) {
+                            warn!(
+                                ?err,
+                                "Failed to clear the colour pipeline of {}",
+                                surface.output.name()
+                            );
+                        }
+
                         let compositor: GbmDrmOutput = {
                             let mut renderer = self
                                 .api
@@ -1167,6 +1277,10 @@ impl KmsGuard<'_> {
 
                             let mut elements = DrmOutputRenderElements::default();
                             for (crtc, output) in output_map.iter() {
+                                if hdr::engaged(output) {
+                                    elements.add_output(crtc, hdr::BLACK, Vec::new());
+                                    continue;
+                                }
                                 let output_elements = output_elements(
                                     Some(&device.inner.render_node),
                                     &mut renderer,
@@ -1278,6 +1392,10 @@ impl KmsGuard<'_> {
 
                         let mut elements = DrmOutputRenderElements::default();
                         for (crtc, output) in output_map.iter() {
+                            if hdr::engaged(output) {
+                                elements.add_output(crtc, hdr::BLACK, Vec::new());
+                                continue;
+                            }
                             let output_elements = output_elements(
                                 Some(&device.inner.render_node),
                                 &mut renderer,
@@ -1323,6 +1441,10 @@ impl KmsGuard<'_> {
 
                 let mut elements = DrmOutputRenderElements::default();
                 for (crtc, output) in output_map.iter() {
+                    if hdr::engaged(output) {
+                        elements.add_output(crtc, hdr::BLACK, Vec::new());
+                        continue;
+                    }
                     let output_elements = output_elements(
                         Some(&device.inner.render_node),
                         &mut renderer,

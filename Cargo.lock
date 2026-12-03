@@ -677,6 +677,7 @@ dependencies = [
  "bitflags 2.13.2",
  "calloop",
  "clap_lex",
+ "cosmic-comp-color",
  "cosmic-comp-config",
  "cosmic-comp-ipc",
  "cosmic-config",
@@ -697,6 +698,7 @@ dependencies = [
  "indexmap 2.14.2",
  "jiff",
  "keyframe",
+ "libc",
  "libcosmic",
  "libdisplay-info",
  "libsystemd",
@@ -731,6 +733,14 @@ dependencies = [
  "xdg-user",
  "xkbcommon 0.9.0",
  "zbus",
+]
+
+[[package]]
+name = "cosmic-comp-color"
+version = "0.1.0"
+dependencies = [
+ "half",
+ "smithay",
 ]
 
 [[package]]
@@ -799,6 +809,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "xdg",
+]
+
+[[package]]
+name = "cosmic-hdr"
+version = "1.12.0+hdr1"
+dependencies = [
+ "cosmic-comp-color",
+ "cosmic-comp-config",
+ "cosmic-config",
+ "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -4766,7 +4787,6 @@ checksum = "149309498a5f7334b12ddae0cad8aba81ce785fe91755068867e017cf98fee46"
 [[package]]
 name = "smithay"
 version = "0.7.0"
-source = "git+https://github.com/smithay/smithay.git?rev=8a27023#8a270232f1bfc416c781273c98a3f52a812a0bba"
 dependencies = [
  "aliasable",
  "appendlist",

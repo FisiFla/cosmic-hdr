@@ -27,7 +27,7 @@ use smithay::{
 use tracing::trace;
 
 use crate::{
-    backend::render::{element::AsGlowRenderer, wayland::clipped_surface::ClippingShader},
+    backend::render::{color, element::AsGlowRenderer, wayland::clipped_surface::ClippingShader},
     wayland::handlers::background_effect::ComputedBlurRegionCachedState,
 };
 
@@ -261,7 +261,11 @@ impl BlurElement {
                 },
             ),
             Uniform::new("noise", UniformValue::_1f(NOISE)),
-        ];
+        ]
+        .into_iter()
+        // blurred content is already in the compositor's colour space
+        .chain(color::uniforms(None))
+        .collect::<Vec<_>>();
 
         let geometry = extended_geo.to_logical(output_scale);
         let extended_offset = Point::<f64, Physical>::new(radius, radius).to_logical(output_scale);
@@ -382,22 +386,21 @@ where
         let gles_frame = BorrowMut::<GlesFrame<'_, '_>>::borrow_mut(glow_frame);
         let mut renderer = gles_frame.renderer();
 
+        let format = capture_format();
         let texture_ref = cache.get_or_insert_threadsafe(BlurTexture::<R::TextureId>::default);
         let mut texture_entry = texture_ref.lock().unwrap();
         if texture_entry.as_ref().is_some_and(|tex| {
             tex.size() != tex_size
-                || R::tex_to_gl(
-                    &renderer.as_ref().context_id(),
-                    texture_entry.as_ref().unwrap(),
-                )
-                .is_none()
+                // also a texture of the other format: HDR was switched on or off
+                || !R::tex_to_gl(&renderer.as_ref().context_id(), tex)
+                    .is_some_and(|tex| tex.format() == Some(format))
         }) {
             texture_entry.take();
         }
         if texture_entry.is_none() {
             let gl_texture = renderer
                 .as_mut()
-                .create_buffer(Fourcc::Abgr8888, tex_size)
+                .create_buffer(format, tex_size)
                 .map_err(R::from_gles_error)?;
             *texture_entry = Some(R::tex_from_gl(&renderer.as_ref().context_id(), gl_texture));
         }
@@ -409,7 +412,7 @@ where
         .unwrap();
         let mut off_texture = renderer
             .as_mut()
-            .create_buffer(Fourcc::Abgr8888, tex_size)
+            .create_buffer(format, tex_size)
             .map_err(R::from_gles_error)?;
         std::mem::drop(renderer);
 
@@ -480,6 +483,16 @@ where
     }
 }
 
+/// Format of the copies of the frame that get blurred: half float where the
+/// frame is, so that what is brighter than SDR white stays so behind the blur.
+fn capture_format() -> Fourcc {
+    if color::target().extended {
+        Fourcc::Abgr16161616f
+    } else {
+        Fourcc::Abgr8888
+    }
+}
+
 fn blit_from_active_fb(
     frame: &mut GlesFrame<'_, '_>,
     src: Rectangle<f64, Buffer>,
@@ -516,7 +529,7 @@ fn blit_from_active_fb(
             .to_buffer(1, Transform::Normal, &Size::default());
         let mut tmp_texture = renderer
             .as_mut()
-            .create_buffer(Fourcc::Abgr8888, dst_buffer.size)?;
+            .create_buffer(capture_format(), dst_buffer.size)?;
         let mut fb_tmp = renderer.as_mut().bind(&mut tmp_texture)?;
         std::mem::drop(renderer);
         frame.wait(&sync)?;

@@ -67,7 +67,7 @@ use smithay::{
             },
             gles::{
                 GlesError, GlesPixelProgram, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
-                UniformName, UniformType,
+                UniformName, UniformType, UniformValue,
                 element::{PixelShaderElement, TextureShaderElement},
             },
             glow::GlowRenderer,
@@ -88,6 +88,7 @@ use smithay::{
 use smithay_egui::EguiState;
 
 pub mod animations;
+pub mod color;
 pub mod cursor;
 pub mod element;
 pub mod shadow;
@@ -129,6 +130,7 @@ pub static CLEAR_COLOR: Color32F = Color32F::new(0.153, 0.161, 0.165, 1.0);
 pub static OUTLINE_SHADER: &str = include_str!("./shaders/rounded_outline.frag");
 pub static RECTANGLE_SHADER: &str = include_str!("./shaders/rounded_rectangle.frag");
 pub static POSTPROCESS_SHADER: &str = include_str!("./shaders/offscreen.frag");
+pub static CAPTURE_SHADER: &str = include_str!("./shaders/capture.frag");
 pub static GROUP_COLOR: [f32; 3] = [0.788, 0.788, 0.788];
 pub static ACTIVE_GROUP_COLOR: [f32; 3] = [0.58, 0.922, 0.922];
 
@@ -387,7 +389,17 @@ impl BackdropShader {
     }
 }
 
+use cosmic_comp_color::pipeline::IccEncode;
+
 pub struct PostprocessShader(pub GlesTexProgram);
+
+/// The output shader with its ICC stage (`backend::kms::icc`), where the
+/// driver takes it.
+pub struct PostprocessIccShader(pub Option<GlesTexProgram>);
+
+/// Brings the frame of an HDR output into the range of a capture. `None` when
+/// the driver does not take it: captures are then cut off at SDR white.
+pub struct CaptureShader(pub Option<GlesTexProgram>);
 
 pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
     {
@@ -421,17 +433,69 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
         &[
             UniformName::new("invert", UniformType::_1f),
             UniformName::new("color_mode", UniformType::_1f),
+            UniformName::new("hdr_mode", UniformType::_1f),
+            UniformName::new("sdr_nits", UniformType::_1f),
+            UniformName::new("peak_nits", UniformType::_1f),
+            UniformName::new("gamut_matrix", UniformType::Matrix3x3),
+            UniformName::new("hlg_gamma", UniformType::_1f),
         ],
     )?;
-    let clipping_shader = renderer.compile_custom_texture_shader(
-        CLIPPING_SHADER,
+    // A program of its own: the stage indexes an array of uniforms by a value,
+    // which GLSL ES 1.00 lets a driver refuse in a fragment shader. Without it
+    // only the profiles are not used.
+    let postprocess_icc_shader = match renderer.compile_custom_texture_shader(
+        IccEncode::shader_source(POSTPROCESS_SHADER),
         &[
-            UniformName::new("geo_size", UniformType::_2f),
-            UniformName::new("corner_radius", UniformType::_4f),
-            UniformName::new("input_to_geo", UniformType::Matrix3x3),
-            UniformName::new("noise", UniformType::_1f),
+            UniformName::new("invert", UniformType::_1f),
+            UniformName::new("color_mode", UniformType::_1f),
+            UniformName::new("hdr_mode", UniformType::_1f),
+            UniformName::new("sdr_nits", UniformType::_1f),
+            UniformName::new("peak_nits", UniformType::_1f),
+            UniformName::new("gamut_matrix", UniformType::Matrix3x3),
+            UniformName::new("hlg_gamma", UniformType::_1f),
+            UniformName::new("icc_lut", UniformType::Matrix3x3),
         ],
-    )?;
+    ) {
+        Ok(program) => Some(program),
+        Err(err) => {
+            tracing::warn!(
+                target: "cosmic_comp::hdr",
+                "ICC profiles are not used, the output shader does not compile with them: {}",
+                err
+            );
+            crate::backend::kms::icc::set_shader_missing();
+            None
+        }
+    };
+    // Not worth a compositor that does not start: without it a capture is
+    // what it was before, cut off at SDR white.
+    let capture_shader = match renderer.compile_custom_texture_shader(
+        CAPTURE_SHADER,
+        &[
+            UniformName::new("sdr_nits", UniformType::_1f),
+            UniformName::new("peak_nits", UniformType::_1f),
+        ],
+    ) {
+        Ok(program) => Some(program),
+        Err(err) => {
+            tracing::warn!(
+                ?err,
+                "The capture shader does not compile: HDR highlights are cut off in captures"
+            );
+            None
+        }
+    };
+    let clipping_uniforms = [
+        UniformName::new("geo_size", UniformType::_2f),
+        UniformName::new("corner_radius", UniformType::_4f),
+        UniformName::new("input_to_geo", UniformType::Matrix3x3),
+        UniformName::new("noise", UniformType::_1f),
+    ]
+    .into_iter()
+    .chain(color::uniform_names())
+    .collect::<Vec<_>>();
+    let clipping_shader =
+        renderer.compile_custom_texture_shader(CLIPPING_SHADER, &clipping_uniforms)?;
     let shadow_shader = renderer.compile_custom_pixel_shader(
         SHADOW_SHADER,
         &[
@@ -457,6 +521,12 @@ pub fn init_shaders(renderer: &mut GlesRenderer) -> Result<(), GlesError> {
     egl_context
         .user_data()
         .insert_if_missing(|| PostprocessShader(postprocess_shader));
+    egl_context
+        .user_data()
+        .insert_if_missing(|| PostprocessIccShader(postprocess_icc_shader));
+    egl_context
+        .user_data()
+        .insert_if_missing(|| CaptureShader(capture_shader));
     egl_context
         .user_data()
         .insert_if_missing(|| ClippingShader(clipping_shader));
@@ -1376,6 +1446,17 @@ where
                                 .color_filter
                                 .map(|val| val as u8 as f32)
                                 .unwrap_or(0.),
+                        ),
+                        Uniform::new("hdr_mode", 0.),
+                        Uniform::new("hlg_gamma", 1.2),
+                        Uniform::new("sdr_nits", 0.),
+                        Uniform::new("peak_nits", 0.),
+                        Uniform::new(
+                            "gamut_matrix",
+                            UniformValue::Matrix3x3 {
+                                matrices: vec![[1., 0., 0., 0., 1., 0., 0., 0., 1.]],
+                                transpose: false,
+                            },
                         ),
                     ],
                 );

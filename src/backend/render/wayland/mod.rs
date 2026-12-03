@@ -1,17 +1,24 @@
 use smithay::{
     backend::renderer::{
         ImportAll, Renderer,
-        element::surface::{KindEvaluation, WaylandSurfaceRenderElement},
+        element::{
+            Element,
+            surface::{KindEvaluation, WaylandSurfaceRenderElement},
+        },
         utils::RendererSurfaceStateUserData,
     },
     reexports::wayland_server::protocol::wl_surface,
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale},
-    wayland::compositor::{self, TraversalAction},
+    wayland::{
+        compositor::{self, TraversalAction},
+        dmabuf::get_dmabuf,
+    },
 };
 use tracing::warn;
 
 use crate::backend::render::{
+    color,
     element::AsGlowRenderer,
     wayland::{blur_effect::BlurElement, clipped_surface::ClippedSurfaceRenderElement},
 };
@@ -83,6 +90,16 @@ pub fn push_render_elements_from_surface_tree<R>(
                 } else {
                     false
                 };
+                // A YCbCr buffer whose matrix and range the client named is
+                // converted by the EGL import. On a plane the driver's default
+                // conversion would apply (nothing sets COLOR_ENCODING and
+                // COLOR_RANGE), so such a buffer is never scanned out.
+                let converted = data
+                    .lock()
+                    .unwrap()
+                    .buffer()
+                    .and_then(|buffer| get_dmabuf(buffer).ok())
+                    .is_some_and(|dmabuf| !dmabuf.yuv_hints().is_empty());
 
                 if has_view {
                     match WaylandSurfaceRenderElement::from_surface(
@@ -98,18 +115,23 @@ pub fn push_render_elements_from_surface_tree<R>(
                                 radii,
                                 blur_strength,
                             );
-                            let elem: SurfaceRenderElement<R> = if radii.iter().any(|r| *r != 0)
+                            let clip = radii.iter().any(|r| *r != 0)
                                 && should_clip
                                 && ClippedSurfaceRenderElement::will_clip(
                                     &surface, scale, geometry, radii,
-                                ) {
-                                ClippedSurfaceRenderElement::new(
-                                    renderer, surface, scale, geometry, radii,
-                                )
-                                .into()
-                            } else {
-                                surface.into()
-                            };
+                                );
+                            // surfaces with an image description need the colour
+                            // stage of the clipping shader, on every kind of output
+                            let color = color::surface_color(states, surface.current_commit());
+                            let elem: SurfaceRenderElement<R> =
+                                if clip || color.is_some() || converted {
+                                    ClippedSurfaceRenderElement::new(
+                                        renderer, surface, scale, geometry, radii, clip, color,
+                                    )
+                                    .into()
+                                } else {
+                                    surface.into()
+                                };
                             if let Some(push_below) = push_below.as_mut()
                                 && passed_main
                             {

@@ -28,7 +28,12 @@ pub fn init_logger() -> Result<()> {
         .add_directive(Directive::from_str("cosmic_text=error").unwrap())
         .add_directive(Directive::from_str("calloop=error").unwrap())
         .add_directive(Directive::from_str(&format!("smithay={level}")).unwrap())
-        .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap());
+        .add_directive(Directive::from_str(&format!("cosmic_comp={level}")).unwrap())
+        // HDR state changes are rare and worth having in a release build's journal.
+        .add_directive(Directive::from_str("cosmic_comp::hdr=info").unwrap())
+        // So are modesets: which connectors, which mode, and whether new HDR
+        // metadata needed one.
+        .add_directive(Directive::from_str("smithay::backend::drm::surface::atomic=info").unwrap());
 
     let fmt_layer = fmt::layer().compact();
 

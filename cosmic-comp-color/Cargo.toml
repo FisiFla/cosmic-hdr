@@ -1,0 +1,13 @@
+[package]
+name = "cosmic-comp-color"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+description = "Reference colour maths for the COSMIC compositor's HDR pipeline"
+
+[dependencies]
+
+[dev-dependencies]
+smithay = { path = "../../smithay", default-features = false, features = ["backend_drm", "backend_gbm", "backend_egl", "renderer_gl"] }
+half = "2"

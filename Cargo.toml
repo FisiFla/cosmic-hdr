@@ -7,12 +7,13 @@ version = "1.0.0"
 rust-version = "1.95"
 
 [workspace]
-members = ["cosmic-comp-config", "cosmic-comp-ipc"]
+members = ["cosmic-comp-config", "cosmic-comp-ipc", "cosmic-comp-color", "cosmic-hdr"]
 
 [dependencies]
 anyhow = { version = "1.0.102", features = ["backtrace"] }
 bitflags = "2.11.0"
 calloop = { version = "0.14.4", features = ["executor", "stream"] }
+cosmic-comp-color = { path = "cosmic-comp-color" }
 cosmic-comp-config = { path = "cosmic-comp-config", features = [
     "libdisplay-info",
     "output",
@@ -44,6 +45,7 @@ iced_graphics = { git = "https://github.com/pop-os/libcosmic/", features = [
 ] }
 indexmap = "2.13"
 keyframe = "1.1.1"
+libc = "0.2"
 libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false }
 libsystemd = { version = "0.7", optional = true }
 log-panics = { version = "2", features = ["with-backtrace"] }
@@ -144,5 +146,5 @@ inherits = "release"
 lto = "fat"
 
 [patch.crates-io]
-smithay = { git = "https://github.com/smithay/smithay.git", rev = "8a27023" }
+smithay = { path = "../smithay" }
 smithay-egui = { git = "https://github.com/Smithay/smithay-egui.git", rev = "6511552" }

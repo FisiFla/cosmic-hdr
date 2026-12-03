@@ -24,6 +24,11 @@ pub type SessionData = Mutex<SessionUserData>;
 pub struct SessionUserData {
     pub dt: OutputDamageTracker,
     pub offscreen: Option<(ContextId<GlesTexture>, GlesRenderbuffer)>,
+    /// What the last frame of an HDR output was rolled off with for this
+    /// session: the output's SDR white and peak in cd/m², `None` for a frame
+    /// copied as it was. A frame that differs in it is drawn in full,
+    /// whatever its damage.
+    pub roll_off: Option<(f32, f32)>,
 }
 
 impl SessionUserData {
@@ -31,6 +36,7 @@ impl SessionUserData {
         SessionUserData {
             dt: tracker,
             offscreen: None,
+            roll_off: None,
         }
     }
 }

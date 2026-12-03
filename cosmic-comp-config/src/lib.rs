@@ -74,6 +74,244 @@ pub enum DecorationPreference {
     ServerSide,
 }
 
+/// HDR settings of one output. Stored in `hdr_outputs` under the display's
+/// id (see [`HdrOutputState::id`]), or under the connector name for legacy
+/// entries and displays without an id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HdrOutputConfig {
+    /// Drive the output as HDR: BT.2020 with PQ (HDR10), or with HLG for a
+    /// display that announces HLG alone
+    pub enabled: bool,
+    /// Luminance of SDR white in cd/m²
+    pub sdr_brightness_nits: u32,
+    /// Brightest luminance the panel is sent, in cd/m². 0 = automatic: what
+    /// the display reports in its EDID, or [`HDR_FALLBACK_PEAK_NITS`].
+    pub peak_nits: u32,
+    /// How far SDR colours are stretched towards the display's gamut, in percent (0 = BT.709, 100 = BT.2020)
+    pub sdr_gamut_wideness: u32,
+    /// Send HDR even though the display's EDID does not announce it (for
+    /// displays behind a receiver or switch that hides the EDID's HDR block)
+    pub force: bool,
+}
+
+impl Default for HdrOutputConfig {
+    fn default() -> Self {
+        HdrOutputConfig {
+            enabled: false,
+            sdr_brightness_nits: 200,
+            peak_nits: 0,
+            sdr_gamut_wideness: 0,
+            force: false,
+        }
+    }
+}
+
+/// Peak luminance used when the config says automatic and the display reports none.
+pub const HDR_FALLBACK_PEAK_NITS: u32 = 800;
+
+/// Name of the state key the compositor reports HDR state under
+/// (`cosmic-config` state of `com.system76.CosmicComp`, version 1).
+pub const HDR_STATE_KEY: &str = "hdr_state";
+
+/// Why an output cannot be driven as HDR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HdrUnavailable {
+    /// The connector lacks `Colorspace` (with `BT2020_RGB`) or `HDR_OUTPUT_METADATA`.
+    NoConnectorSupport,
+    /// The display's EDID lists neither the PQ nor the HLG transfer function,
+    /// or there is no EDID.
+    DisplayNotHdr,
+    /// The driver refused the HDR signal, or the output did not come up with it.
+    Refused,
+}
+
+/// What the compositor knows about one output, as reported in [`HdrState`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HdrOutputState {
+    /// HDR can be switched on for this output.
+    pub capable: bool,
+    /// HDR frames are being shown on this output.
+    pub active: bool,
+    /// Set when `capable` is false, or when the last request to switch HDR on failed.
+    pub unavailable: Option<HdrUnavailable>,
+    /// Desired content max luminance from the display's EDID, in cd/m².
+    pub edid_peak_nits: Option<u32>,
+    /// Peak luminance in effect (or that would be, with HDR on), in cd/m².
+    pub peak_nits: u32,
+    /// HDR is (or would be) sent as HLG, not as PQ: the display announces
+    /// HLG alone.
+    pub hlg: bool,
+    /// Value of the connector's `max bpc` property, where it has one.
+    pub max_bpc: Option<u32>,
+    /// Id of the display on this connector (`hdr_outputs` key); None without a readable EDID
+    pub id: Option<String>,
+    /// The ICC profile `icc_outputs` names for this output; None when it names none.
+    pub icc: Option<IccOutputState>,
+}
+
+/// The ICC profile of one output, as reported in [`HdrOutputState::icc`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IccOutputState {
+    /// The file `icc_outputs` names.
+    pub path: String,
+    /// The profile's own description, where it was read and has one.
+    pub description: Option<String>,
+    /// The picture is being converted with the profile. False while the
+    /// output is in HDR mode, which has its own conversion, and for a profile
+    /// that cannot be used.
+    pub active: bool,
+    /// Why the profile cannot be used.
+    pub error: Option<String>,
+}
+
+/// HDR state of all outputs, written by the compositor for settings tools.
+///
+/// The file outlives the compositor, so readers check [`HdrState::is_live`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HdrState {
+    /// Process id of the compositor that wrote this.
+    pub pid: u32,
+    /// Its start time: field 22 of `/proc/<pid>/stat`, in clock ticks since boot.
+    pub start_time: u64,
+    /// Keyed by connector name (the id, when there is one, is in each output's `id`).
+    pub outputs: HashMap<String, HdrOutputState>,
+}
+
+/// Start time of process `pid` (field 22 of `/proc/<pid>/stat`), if it exists.
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_start_time(&stat)
+}
+
+// The command name (field 2) may contain spaces and parentheses; fields are
+// counted from the last ')'.
+fn parse_stat_start_time(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_ascii_whitespace().nth(19)?.parse().ok()
+}
+
+impl HdrState {
+    /// State for the calling process, with no outputs yet.
+    pub fn for_this_process() -> Self {
+        let pid = std::process::id();
+        HdrState {
+            pid,
+            start_time: process_start_time(pid).unwrap_or(0),
+            outputs: HashMap::new(),
+        }
+    }
+
+    /// Whether the compositor that wrote this state is still running.
+    pub fn is_live(&self) -> bool {
+        self.pid != 0 && process_start_time(self.pid) == Some(self.start_time)
+    }
+}
+
+#[cfg(test)]
+mod hdr_state_tests {
+    use super::*;
+
+    #[test]
+    fn stat_start_time_survives_odd_command_names() {
+        let stat =
+            "4242 (a b) c) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 6 0 0 20 0 3 0 987654 1000 200";
+        assert_eq!(parse_stat_start_time(stat), Some(987654));
+        assert_eq!(parse_stat_start_time("garbage"), None);
+    }
+
+    #[test]
+    fn this_process_is_live_and_a_stale_one_is_not() {
+        let state = HdrState::for_this_process();
+        assert!(state.is_live());
+        assert!(
+            !HdrState {
+                start_time: state.start_time + 1,
+                ..state.clone()
+            }
+            .is_live()
+        );
+        assert!(!HdrState::default().is_live());
+    }
+
+    #[test]
+    fn output_state_id_round_trips_and_is_optional() {
+        let state = HdrState {
+            pid: 1,
+            start_time: 2,
+            outputs: HashMap::from([(
+                "HDMI-A-1".into(),
+                HdrOutputState {
+                    capable: true,
+                    id: Some("GSM LG_TV_SSCR2 cad5f10d".into()),
+                    ..Default::default()
+                },
+            )]),
+        };
+        let text = ron::to_string(&state).unwrap();
+        assert_eq!(ron::from_str::<HdrState>(&text).unwrap(), state);
+        // A state written before the id existed still parses, with no id.
+        let old = r#"(pid: 3, outputs: {"HDMI-A-1": (capable: true, peak_nits: 700)})"#;
+        let parsed: HdrState = ron::from_str(old).unwrap();
+        assert_eq!(parsed.outputs["HDMI-A-1"].id, None);
+        assert_eq!(parsed.outputs["HDMI-A-1"].peak_nits, 700);
+        // ... and one written before HLG output existed is PQ.
+        assert!(!parsed.outputs["HDMI-A-1"].hlg);
+    }
+
+    #[test]
+    fn state_round_trips_through_ron() {
+        let mut state = HdrState {
+            pid: 7,
+            start_time: 9,
+            outputs: HashMap::new(),
+        };
+        state.outputs.insert(
+            "HDMI-A-1".into(),
+            HdrOutputState {
+                capable: true,
+                active: true,
+                unavailable: None,
+                edid_peak_nits: Some(1000),
+                peak_nits: 700,
+                hlg: true,
+                max_bpc: Some(10),
+                id: None,
+                icc: Some(IccOutputState {
+                    path: "/home/someone/.local/share/cosmic-hdr/profiles/tv-0a1b2c3d.icc".into(),
+                    description: Some("TV, calibrated".into()),
+                    active: false,
+                    error: Some("the file is not a display profile".into()),
+                }),
+            },
+        );
+        state.outputs.insert(
+            "DP-3".into(),
+            HdrOutputState {
+                unavailable: Some(HdrUnavailable::DisplayNotHdr),
+                ..Default::default()
+            },
+        );
+        let text = ron::to_string(&state).unwrap();
+        assert_eq!(ron::from_str::<HdrState>(&text).unwrap(), state);
+        // Fields this build does not know are tolerated, missing ones defaulted.
+        let sparse = r#"(pid: 3, outputs: {"X": (capable: true)})"#;
+        let parsed: HdrState = ron::from_str(sparse).unwrap();
+        assert_eq!(parsed.pid, 3);
+        assert!(parsed.outputs["X"].capable);
+        assert_eq!(parsed.outputs["X"].icc, None);
+        // ... also inside what is reported about a profile
+        let profile = r#"(pid: 3, outputs: {"X": (icc: Some((path: "/p.icc", later: 1)))})"#;
+        let parsed: HdrState = ron::from_str(profile).unwrap();
+        let icc = parsed.outputs["X"].icc.as_ref().unwrap();
+        assert_eq!(icc.path, "/p.icc");
+        assert!(!icc.active && icc.error.is_none() && icc.description.is_none());
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, CosmicConfigEntry)]
 #[version = 1]
 pub struct CosmicCompConfig {
@@ -115,6 +353,12 @@ pub struct CosmicCompConfig {
     pub cursor_size: Option<u32>,
     pub activation_policy: ActivationPolicy,
     pub decoration_preference: DecorationPreference,
+    /// HDR settings per display, keyed by display id (e.g. `GSM LG_TV_SSCR2 cad5f10d`),
+    /// or by connector name (e.g. `HDMI-A-1`) for legacy entries and displays without an id
+    pub hdr_outputs: HashMap<String, HdrOutputConfig>,
+    /// ICC profile per display: the path of the file, keyed like `hdr_outputs`.
+    /// Used while the display is not in HDR mode.
+    pub icc_outputs: HashMap<String, String>,
 }
 
 impl Default for CosmicCompConfig {
@@ -156,6 +400,8 @@ impl Default for CosmicCompConfig {
             cursor_size: None,
             activation_policy: ActivationPolicy::default(),
             decoration_preference: DecorationPreference::default(),
+            hdr_outputs: HashMap::new(),
+            icc_outputs: HashMap::new(),
         }
     }
 }

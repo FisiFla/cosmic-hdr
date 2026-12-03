@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::{shell::grabs::SeatMoveGrabState, state::ClientState, utils::prelude::*};
+use crate::{
+    shell::grabs::SeatMoveGrabState,
+    state::ClientState,
+    utils::prelude::*,
+    wayland::{
+        handlers::color_representation::hint_committed_buffers,
+        protocols::color_management::refresh_preferred,
+    },
+};
 use calloop::Interest;
 use smithay::{
     backend::{
@@ -261,6 +269,9 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        // what the client said about its YCbCr buffers has to be on them before they are imported
+        hint_committed_buffers(surface);
+
         // first load the buffer for various smithay helper functions (which also initializes the RendererSurfaceState)
         on_commit_buffer_handler::<Self>(surface);
 
@@ -269,6 +280,12 @@ impl CompositorHandler for State {
 
         // handle initial configure events and map windows if necessary
         let mapped = self.send_initial_configure_and_map(surface);
+
+        // the surface may have moved to an output with a different colour volume
+        // (takes the shell lock itself, so it has to come before ours)
+        if self.common.color_management_state.has_feedbacks() {
+            refresh_preferred(self, Some(surface));
+        }
 
         let mut shell = self.common.shell.write();
 

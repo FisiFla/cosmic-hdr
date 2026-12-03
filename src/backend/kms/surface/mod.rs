@@ -2,8 +2,10 @@
 
 use crate::{
     backend::render::{
-        CLEAR_COLOR, CursorMode, GlMultiError, GlMultiRenderer, PostprocessOutputConfig,
-        PostprocessShader, PostprocessState,
+        CLEAR_COLOR, CaptureShader, CursorMode, GlMultiError, GlMultiRenderer,
+        PostprocessIccShader, PostprocessOutputConfig, PostprocessShader, PostprocessState,
+        color::{self, TargetGuard, TargetLuminance},
+        cursor::CursorRenderElement,
         element::{CosmicElement, DamageElement},
         init_shaders, output_elements,
     },
@@ -11,9 +13,12 @@ use crate::{
     shell::Shell,
     state::SurfaceDmabufFeedback,
     utils::prelude::*,
-    wayland::handlers::{
-        compositor::recursive_frame_time_estimation,
-        image_copy_capture::{FrameHolder, PendingImageCopyData, SessionData, submit_buffer},
+    wayland::{
+        handlers::{
+            compositor::recursive_frame_time_estimation,
+            image_copy_capture::{FrameHolder, PendingImageCopyData, SessionData, submit_buffer},
+        },
+        protocols::color_management::refresh_preferred,
     },
 };
 
@@ -44,14 +49,16 @@ use smithay::{
             damage::Error as RenderError,
             element::{
                 Element, Kind, RenderElementStates,
+                memory::MemoryRenderBufferRenderElement,
                 texture::TextureRenderElement,
                 utils::{
                     ConstrainAlign, ConstrainScaleBehavior, Relocate, RelocateRenderElement,
-                    constrain_render_elements,
+                    RescaleRenderElement, constrain_render_elements,
                 },
             },
             gles::{
-                GlesRenderbuffer, GlesRenderer, GlesTexture, Uniform, element::TextureShaderElement,
+                GlesFrame, GlesRenderbuffer, GlesRenderer, GlesTexture, Uniform, UniformValue,
+                element::TextureShaderElement,
             },
             glow::GlowRenderer,
             multigpu::{ApiDevice, Error as MultiError, GpuManager},
@@ -85,7 +92,7 @@ use smithay::{
         shm::{shm_format_to_fourcc, with_buffer_contents},
     },
 };
-use tracing::{error, info, trace, warn};
+use tracing::{debug, error, info, trace, warn};
 
 use std::{
     borrow::{Borrow, BorrowMut},
@@ -100,10 +107,18 @@ use std::{
     time::Duration,
 };
 
+mod hdr_cursor;
 mod timings;
 pub use self::timings::Timings;
 
-use super::{drm_helpers, render::gles::GbmGlowBackend};
+use super::{
+    drm_helpers,
+    hdr::{self, HdrParams},
+    icc::{self, IccOutput},
+    render::gles::GbmGlowBackend,
+};
+use cosmic_comp_color::pipeline::ICC_SHADER_MODE;
+use smithay::backend::drm::ColorState;
 
 #[cfg(feature = "debug")]
 use smithay_egui::EguiState;
@@ -147,6 +162,13 @@ pub struct SurfaceThreadState {
     mirroring: Option<Output>,
     screen_filter: ScreenFilter,
     postprocess_textures: HashMap<DrmNode, PostprocessState>,
+    hdr: HdrThreadState,
+    icc: IccThreadState,
+    /// The cursor as an HDR display gets it, for the cursor plane.
+    hdr_cursor: hdr_cursor::HdrCursorState,
+    /// HDR state of the output that the main thread was last told about:
+    /// what it shows, and whether the last request was refused.
+    hdr_told: (Option<HdrParams>, bool),
 
     shell: Arc<parking_lot::RwLock<Shell>>,
 
@@ -218,15 +240,73 @@ pub enum ThreadCommand {
     ScheduleRender,
     AdaptiveSyncAvailable(SyncSender<Result<VrrSupport>>),
     UseAdaptiveSync(AdaptiveSync),
+    HdrChanged,
     AllowFrameFlags(bool, FrameFlags),
     End,
     DpmsOff,
 }
 
+/// HDR state of the DRM surface a thread currently owns.
+#[derive(Debug, Default)]
+struct HdrThreadState {
+    /// Signalling is part of the surface's pending or current state.
+    params: Option<HdrParams>,
+    /// A frame was submitted with it.
+    confirmed: bool,
+    /// Frames that failed in a row since `params` was applied.
+    failures: u8,
+    /// A request that did not work on this surface, not to be retried as is.
+    rejected: Option<HdrParams>,
+}
+
+impl HdrThreadState {
+    /// A frame was submitted to the display.
+    fn frame_submitted(&mut self, output: &Output) {
+        self.failures = 0;
+        if self.params.is_some() && !self.confirmed {
+            self.confirmed = true;
+            hdr::set_confirmed(output);
+            info!(target: "cosmic_comp::hdr", name = ?output.name(), params = ?self.params, "HDR is active");
+        }
+    }
+}
+
+/// What a thread does with the ICC profile of its output (`kms::icc`).
+#[derive(Debug, Default)]
+struct IccThreadState {
+    /// Frames are converted with it. Never while the output is in HDR mode.
+    profile: Option<Arc<IccOutput>>,
+    /// A frame was submitted with it.
+    confirmed: bool,
+    /// Frames that failed in a row since `profile` was taken up.
+    failures: u8,
+    /// A profile no frame could be drawn with, not to be tried again as is.
+    rejected: Option<Arc<IccOutput>>,
+}
+
+/// See `SurfaceThreadState::sync_hdr_clients`.
+fn sync_hdr_clients(
+    output: &Output,
+    told: &mut (Option<HdrParams>, bool),
+    sender: &Sender<SurfaceCommand>,
+) {
+    let reported = hdr::reported(output);
+    if reported != *told {
+        *told = reported;
+        let _ = sender.send(SurfaceCommand::HdrStateChanged);
+    }
+}
+
+/// Failed frames in a row after which unconfirmed HDR signalling is taken back.
+const HDR_MAX_FAILURES: u8 = 3;
+
 #[derive(Debug)]
 pub enum SurfaceCommand {
     SendFrames(usize),
     RenderStates(RenderElementStates),
+    /// What clients and the `hdr_state` key may know about the output's HDR
+    /// state has changed.
+    HdrStateChanged,
 }
 
 #[derive(Debug, Default)]
@@ -284,6 +364,14 @@ impl Surface {
                         return;
                     }
                     state.common.send_frames(&output_clone, Some(sequence));
+                }
+                Event::Msg(SurfaceCommand::HdrStateChanged) => {
+                    state
+                        .common
+                        .color_management_state
+                        .output_description_changed(&output_clone);
+                    refresh_preferred(state, None);
+                    state.backend.kms().publish_hdr_state();
                 }
                 Event::Msg(SurfaceCommand::RenderStates(states)) => {
                     if output_clone.mirroring().is_some() {
@@ -418,6 +506,10 @@ impl Surface {
             .send(ThreadCommand::UseAdaptiveSync(vrr));
     }
 
+    pub fn hdr_changed(&mut self) {
+        let _ = self.thread_command.send(ThreadCommand::HdrChanged);
+    }
+
     pub fn allow_frame_flags(&mut self, flag: bool, flags: FrameFlags) {
         let _ = self
             .thread_command
@@ -475,6 +567,28 @@ impl Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        // The DRM surface goes with the thread, and with it whatever the output
+        // was signalling. Without this the output would still count as HDR for
+        // as long as it has no surface, and clients would never hear otherwise.
+        self.active.store(false, Ordering::SeqCst);
+        let was_active =
+            hdr::active(&self.output).is_some() | icc::set_active(&self.output, None, false);
+        hdr::set_engaged(&self.output, None, false);
+        hdr::set_refused(&self.output, false);
+        let output = self.output.clone();
+        self.loop_handle.insert_idle(move |state| {
+            if was_active {
+                state
+                    .common
+                    .color_management_state
+                    .output_description_changed(&output);
+                refresh_preferred(state, None);
+            }
+            if let crate::state::BackendData::Kms(kms) = &mut state.backend {
+                kms.publish_hdr_state();
+            }
+        });
+
         let _ = self.thread_command.send(ThreadCommand::End);
         self.loop_handle.remove(self.thread_token);
         if let Some(thread) = self.thread.take() {
@@ -546,6 +660,10 @@ fn surface_thread(
         mirroring: None,
         screen_filter,
         postprocess_textures: HashMap::new(),
+        hdr: HdrThreadState::default(),
+        icc: IccThreadState::default(),
+        hdr_cursor: Default::default(),
+        hdr_told: (None, false),
 
         shell,
         loop_handle: event_loop.handle(),
@@ -616,11 +734,29 @@ fn surface_thread(
             Event::Msg(ThreadCommand::UseAdaptiveSync(vrr)) => {
                 state.vrr_mode = vrr;
             }
+            Event::Msg(ThreadCommand::HdrChanged) => {
+                // A request that failed is tried again once this output's config
+                // asked for something else in between, not because another
+                // output's settings changed.
+                if hdr::desired(&state.output) != state.hdr.rejected {
+                    state.hdr.rejected = None;
+                }
+                state.update_hdr();
+                state.update_icc();
+                state.sync_hdr_clients();
+                if startup_done.load(Ordering::SeqCst) {
+                    state.queue_redraw(true);
+                }
+            }
             Event::Msg(ThreadCommand::DpmsOff) => {
                 if let Some(compositor) = state.compositor.as_mut() {
                     if let Err(err) = compositor.with_compositor(|c| c.clear()) {
                         error!("Failed to set DPMS off: {:?}", err);
                     }
+                    // Waking up is a modeset with the colour state again, and it
+                    // has to be able to fall back like the first one.
+                    state.hdr.confirmed = false;
+                    state.hdr.failures = 0;
                     match std::mem::replace(&mut state.state, QueueState::Idle) {
                         QueueState::Idle => {}
                         QueueState::Queued(token)
@@ -669,6 +805,13 @@ impl SurfaceThreadState {
     fn suspend(&mut self, tx: SyncSender<()>) {
         self.active.store(false, Ordering::SeqCst);
         let _ = self.compositor.take();
+        // the colour state lived in the surface that was just dropped
+        self.hdr = HdrThreadState::default();
+        hdr::set_engaged(&self.output, None, false);
+        self.icc = IccThreadState::default();
+        self.update_icc();
+        self.sync_hdr_clients();
+        self.postprocess_textures.clear();
 
         match std::mem::replace(&mut self.state, QueueState::Idle) {
             QueueState::Idle => {}
@@ -720,6 +863,202 @@ impl SurfaceThreadState {
                 .remove(FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT);
         }
         self.compositor = Some(compositor);
+
+        // a new surface starts out as SDR
+        self.hdr = HdrThreadState::default();
+        hdr::set_engaged(&self.output, None, false);
+        self.icc = IccThreadState::default();
+        self.postprocess_textures.clear();
+        self.update_hdr();
+        self.update_icc();
+        self.sync_hdr_clients();
+    }
+
+    /// Brings what frames are converted with in line with the config and with
+    /// the output's HDR state: a profile is for the display in SDR mode, in
+    /// HDR mode it says nothing about what the display does.
+    ///
+    /// To be called after `update_hdr`.
+    fn update_icc(&mut self) {
+        // not for a surface that is gone or that the main thread is dropping
+        let usable = self.compositor.is_some() && self.active.load(Ordering::SeqCst);
+        let configured = usable.then(|| icc::desired(&self.output)).flatten();
+        // What did not work is not tried again. Anything else is: another
+        // file, or the same one read again after the config named none.
+        if !icc::same(self.icc.rejected.as_ref(), configured.as_ref()) {
+            self.icc.rejected = None;
+        }
+        let refused = self.icc.rejected.is_some();
+        let desired = configured.filter(|_| !refused && self.hdr.params.is_none());
+        if !icc::same(self.icc.profile.as_ref(), desired.as_ref()) {
+            info!(
+                target: "cosmic_comp::hdr",
+                name = ?self.output.name(),
+                profile = ?desired.as_ref().map(|profile| &profile.description),
+                "Changing ICC profile"
+            );
+            self.icc = IccThreadState {
+                profile: desired,
+                rejected: self.icc.rejected.take(),
+                ..Default::default()
+            };
+            // the intermediate buffer has a different format with and without
+            self.postprocess_textures.clear();
+        }
+        if icc::set_active(&self.output, self.icc.profile.as_ref(), refused) {
+            let _ = self.thread_sender.send(SurfaceCommand::HdrStateChanged);
+        }
+    }
+
+    /// A frame could not be rendered or submitted.
+    ///
+    /// Nothing about a profile changes what the display is sent to interpret,
+    /// but drawing with one needs a half-float buffer and a shader of its
+    /// own. An output that never shows a frame that way is drawn without.
+    fn icc_frame_failed(&mut self) {
+        if self.icc.profile.is_none() || self.icc.confirmed {
+            return;
+        }
+        self.icc.failures += 1;
+        if self.icc.failures < HDR_MAX_FAILURES {
+            return;
+        }
+        error!(
+            name = ?self.output.name(),
+            "Output does not come up with its ICC profile, drawing without it"
+        );
+        self.icc = IccThreadState {
+            rejected: self.icc.profile.take(),
+            ..Default::default()
+        };
+        self.postprocess_textures.clear();
+    }
+
+    /// Tells the main thread when the HDR state clients may know about is no
+    /// longer the one they were last told.
+    fn sync_hdr_clients(&mut self) {
+        // Once the main thread is dropping this surface it has reset the
+        // output's state, and a refusal of this surface says nothing about
+        // the next one.
+        let refused = self.hdr.rejected.is_some();
+        if !refused || self.active.load(Ordering::SeqCst) {
+            hdr::set_refused(&self.output, refused);
+        }
+        sync_hdr_clients(&self.output, &mut self.hdr_told, &self.thread_sender);
+    }
+
+    /// Brings the colour state of the surface in line with the config.
+    ///
+    /// Only makes the change pending, the next frame carries it out.
+    fn update_hdr(&mut self) {
+        let Some(compositor) = self.compositor.as_mut() else {
+            return;
+        };
+
+        // The main thread is dropping this surface and has reset the output's state.
+        if !self.active.load(Ordering::SeqCst) {
+            return;
+        }
+
+        let name = self.output.name();
+        let desired = hdr::desired(&self.output);
+        // A rejected request leaves the output as it is, HDR with the previous
+        // parameters included.
+        if desired == self.hdr.params || (desired.is_some() && desired == self.hdr.rejected) {
+            return;
+        }
+
+        let color = desired
+            .map(|params| params.color_state())
+            .unwrap_or_default();
+        let format = compositor.format();
+        let res = compositor.with_compositor(|c| {
+            if color == c.color_state() {
+                return Ok(());
+            }
+            if desired.is_some() && !c.color_state_supported(color.colorspace) {
+                anyhow::bail!("connector has no BT2020_RGB colorspace or no HDR_OUTPUT_METADATA");
+            }
+            match c.use_color_state(color) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    // The test uses a plain 8-bit buffer, which a driver may refuse
+                    // together with HDR signalling. The real frame decides.
+                    debug!(?name, "Colour state test failed, trying without: {}", err);
+                    c.use_color_state_untested(color)
+                        .map_err(|err| anyhow::format_err!("{}", err))
+                }
+            }
+        });
+
+        match res {
+            Ok(()) => {
+                if desired.is_some() && !hdr::format_is_deep(format) {
+                    warn!(
+                        ?name,
+                        ?format,
+                        "HDR on a scanout format with less than 10 bits per channel, expect banding"
+                    );
+                }
+                info!(target: "cosmic_comp::hdr", ?name, ?desired, "Changing HDR state");
+                // Clients are told the output is HDR only once a frame was shown,
+                // and that it is SDR again before the signal leaves HDR. While
+                // it stays in HDR they go straight from the old values to the
+                // new ones.
+                let stays_hdr = desired.is_some() && self.hdr.params.is_some();
+                // The connector state is the same, there is nothing to confirm.
+                let signal_unchanged = desired.is_some()
+                    && self.hdr.params.map(|params| params.color_state()) == Some(color);
+                hdr::set_engaged(&self.output, desired, stays_hdr);
+                self.hdr = HdrThreadState {
+                    params: desired,
+                    confirmed: signal_unchanged && self.hdr.confirmed,
+                    ..Default::default()
+                };
+            }
+            Err(err) => {
+                warn!(?name, ?desired, "Unable to change HDR state: {}", err);
+                self.hdr.rejected = desired;
+            }
+        }
+        // the intermediate buffer has a different format with and without HDR
+        self.postprocess_textures.clear();
+    }
+
+    /// A frame could not be rendered or submitted.
+    fn hdr_frame_failed(&mut self) {
+        if self.hdr.params.is_none() || self.hdr.confirmed {
+            return;
+        }
+
+        self.hdr.failures += 1;
+        if self.hdr.failures < HDR_MAX_FAILURES {
+            return;
+        }
+
+        // Smithay has no rollback for a failing commit and would retry it with
+        // every frame, leaving the output dead. Go back to SDR.
+        let name = self.output.name();
+        error!(
+            ?name,
+            "Output does not come up with HDR signalling, falling back to SDR"
+        );
+        self.hdr = HdrThreadState {
+            rejected: self.hdr.params,
+            ..Default::default()
+        };
+        hdr::set_engaged(&self.output, None, false);
+        self.postprocess_textures.clear();
+        if let Some(compositor) = self.compositor.as_mut() {
+            let res = compositor.with_compositor(|c| {
+                let res = c.use_color_state_untested(ColorState::default());
+                c.reset_buffers();
+                res.map_err(|err| anyhow::format_err!("{}", err))
+            });
+            if let Err(err) = res {
+                error!(?name, "Unable to go back to SDR signalling: {}", err);
+            }
+        }
     }
 
     fn node_added(
@@ -955,6 +1294,12 @@ impl SurfaceThreadState {
                 if let Err(err) = state.redraw(estimated_presentation) {
                     let name = state.output.name();
                     warn!(?name, "Failed to submit rendering: {:?}", err);
+                    state.hdr_frame_failed();
+                    state.icc_frame_failed();
+                    // also when HDR was just taken back: the profile is for
+                    // the display in SDR mode
+                    state.update_icc();
+                    state.sync_hdr_clients();
                     state.queue_redraw(true);
                 }
                 TimeoutAction::Drop
@@ -1061,6 +1406,7 @@ impl SurfaceThreadState {
             vrr = has_active_fullscreen;
         }
 
+        color::watch_hdr_content();
         let mut elements = output_elements(
             Some(&render_node),
             &mut renderer,
@@ -1077,6 +1423,15 @@ impl SurfaceThreadState {
         .map_err(|err| {
             anyhow::format_err!("Failed to accumulate elements for rendering: {:?}", err)
         })?;
+        // A capture ends at SDR white. With HDR content on an HDR output the
+        // frame is rolled off into that range for it, from the brightest the
+        // content gets here; without, the frame is within the range already
+        // and is copied as it is.
+        let capture_roll_off = self.hdr.params.and_then(|params| {
+            let content = color::brightest_hdr_content()? as f32 * params.sdr_nits;
+            let peak = content.min(params.peak_nits);
+            (peak > params.sdr_nits).then_some((params.sdr_nits, peak))
+        });
 
         if vrr && fullscreen_drives_refresh_rate && !self.timings.past_min_render_time(&self.clock)
         {
@@ -1089,20 +1444,54 @@ impl SurfaceThreadState {
         // so let's collect everything we need for screencopy now
         let mut has_cursor_mode_none = false;
         let frames = if self.mirroring.is_none() {
-            take_screencopy_frames(&self.output, &elements, &mut has_cursor_mode_none)
+            take_screencopy_frames(
+                &self.output,
+                &elements,
+                &mut has_cursor_mode_none,
+                capture_roll_off,
+            )
         } else {
             Default::default()
         };
 
         // actual rendering
+        // In HDR mode everything goes through the intermediate buffer and the output
+        // shader, which is the only thing that knows how to encode for the display.
+        let hdr = self.hdr.params;
+        // The same goes for an SDR output with an ICC profile: the shader
+        // converts for the display the profile describes.
+        let icc = self.icc.profile.clone().filter(|_| hdr.is_none());
+        let managed = hdr.is_some() || icc.is_some();
+        // what surfaces with an image description are tone-mapped to
+        let _target = TargetGuard::set(match hdr {
+            Some(params) => TargetLuminance {
+                sdr_nits: params.sdr_nits as f64,
+                peak_nits: params.peak_nits as f64,
+                extended: true,
+                primaries: params.primaries(),
+            },
+            // No headroom, but colours outside of BT.709 that the display
+            // may well show are kept until the shader has converted them.
+            None if icc.is_some() => TargetLuminance {
+                extended: true,
+                ..TargetLuminance::SDR
+            },
+            None => TargetLuminance::SDR,
+        });
+        let offscreen_format = if managed {
+            Fourcc::Abgr16161616f
+        } else {
+            compositor.format()
+        };
         let source_output = self
             .mirroring
             .as_ref()
-            .or((!self.screen_filter.is_noop()).then_some(&self.output))
+            .or((!self.screen_filter.is_noop() || managed).then_some(&self.output))
             .filter(|output| {
                 PostprocessOutputConfig::for_output_untransformed(output)
                     != PostprocessOutputConfig::for_output(&self.output)
                     || !self.screen_filter.is_noop()
+                    || managed
             });
 
         let mut pre_postprocess_data = PrePostprocessData::default();
@@ -1117,7 +1506,7 @@ impl SurfaceThreadState {
                     if postprocess_state.output_config != offscreen_output_config {
                         *postprocess_state = PostprocessState::new_with_renderer(
                             &mut renderer,
-                            compositor.format(),
+                            offscreen_format,
                             offscreen_output_config,
                         )?
                     }
@@ -1126,13 +1515,17 @@ impl SurfaceThreadState {
                 hash_map::Entry::Vacant(vacant) => {
                     vacant.insert(PostprocessState::new_with_renderer(
                         &mut renderer,
-                        compositor.format(),
+                        offscreen_format,
                         offscreen_output_config,
                     )?)
                 }
             };
 
-            if has_cursor_mode_none && self.mirroring.is_none() {
+            // An HDR output's cursor is kept out of the frame, so that it can
+            // go on the cursor plane (see `hdr_cursor`).
+            let cursor_plane = hdr.is_some() && hdr_cursor::enabled();
+            let mut cursor_changed = false;
+            if (has_cursor_mode_none || cursor_plane) && self.mirroring.is_none() {
                 // TODO: use `extract_if` once stablized
                 let cursor_element_count = elements
                     .iter()
@@ -1208,7 +1601,7 @@ impl SurfaceThreadState {
                             let transform = source_output.current_transform();
                             let area = tex.size().to_logical(1, transform);
 
-                            Ok(res
+                            let damage = res
                                 .damage
                                 .cloned()
                                 .map(|v| {
@@ -1216,9 +1609,15 @@ impl SurfaceThreadState {
                                         .map(|r| r.to_logical(1).to_buffer(1, transform, &area))
                                         .collect::<Vec<_>>()
                                 })
-                                .unwrap_or_default())
+                                .unwrap_or_default();
+                            cursor_changed = !damage.is_empty();
+                            Ok(damage)
                         })
                         .context("Failed to draw to offscreen render target")?;
+                } else {
+                    // No cursor on this output: the texture of the last one
+                    // must not be drawn.
+                    postprocess_state.remove_cursor();
                 }
             } else {
                 postprocess_state.remove_cursor();
@@ -1282,6 +1681,10 @@ impl SurfaceThreadState {
                 &pre_postprocess_data,
                 postprocess_state,
                 &self.screen_filter,
+                hdr,
+                icc.as_deref(),
+                (cursor_plane && self.mirroring.is_none()).then_some(&mut self.hdr_cursor),
+                cursor_changed,
             );
 
             if let Err(err) = compositor.with_compositor(|c| c.use_vrr(vrr)) {
@@ -1296,6 +1699,7 @@ impl SurfaceThreadState {
                     .difference(remove_frame_flags),
             )
         } else {
+            self.hdr_cursor.clear();
             if let Err(err) = compositor.with_compositor(|c| c.use_vrr(vrr)) {
                 warn!("Unable to set adaptive VRR state: {}", err);
             }
@@ -1338,6 +1742,13 @@ impl SurfaceThreadState {
 
                         // Update `state` after `queue_frame`, before any early return from errors
                         if x.is_ok() {
+                            self.hdr.frame_submitted(&self.output);
+                            if icc.is_some() {
+                                self.icc.confirmed = true;
+                                self.icc.failures = 0;
+                            }
+                            // the renderer still borrows `self.api`
+                            sync_hdr_clients(&self.output, &mut self.hdr_told, &self.thread_sender);
                             let new_state = QueueState::WaitingForVBlank {
                                 redraw_needed: false,
                             };
@@ -1366,6 +1777,7 @@ impl SurfaceThreadState {
                                 &elements,
                                 (&session, frame, res),
                                 now.into(),
+                                capture_roll_off,
                             ) {
                                 tracing::warn!(?err, "Failed to screencopy");
                             }
@@ -1593,6 +2005,7 @@ fn take_screencopy_frames(
     output: &Output,
     elements: &[CosmicElement<GlMultiRenderer>],
     has_cursor_mode_none: &mut bool,
+    roll_off: Option<(f32, f32)>,
 ) -> Vec<(
     ScreencopySessionRef,
     ScreencopyFrame,
@@ -1610,9 +2023,14 @@ fn take_screencopy_frames(
             let age = if matches!(buffer_type(&buffer), Some(BufferType::Shm)) {
                 // TODO re-use offscreen buffer to damage track screencopy to shm
                 0
+            } else if damage_tracking.roll_off != roll_off {
+                // what the buffer holds was drawn with another roll-off:
+                // parts that are kept would not match the parts drawn now
+                0
             } else {
                 1
             };
+            damage_tracking.roll_off = roll_off;
 
             if !additional_damage.is_empty() {
                 let area = output
@@ -1668,6 +2086,7 @@ fn send_screencopy_result<'a>(
         Result<(Option<Vec<Rectangle<i32, Physical>>>, RenderElementStates), OutputNoMode>,
     ),
     presentation_time: Duration,
+    roll_off: Option<(f32, f32)>,
 ) -> Result<()> {
     let (damage, _) = res?;
 
@@ -1699,6 +2118,7 @@ fn send_screencopy_result<'a>(
             .as_ref()
             .is_some_and(|tex| tex.format() == Some(format))
             && (!session.draw_cursor() || pre_postprocess_data.cursor_texture.is_none())
+            && roll_off.is_none()
         {
             None
         } else {
@@ -1751,18 +2171,58 @@ fn send_screencopy_result<'a>(
             .collect::<Vec<_>>();
 
         if let Some(tex) = pre_postprocess_data.texture.as_mut() {
-            let tex_fb = renderer
-                .bind(tex)
-                .map_err(RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering)?;
-
             if let Some(fb) = fb.as_mut() {
-                for rect in adjusted.iter().copied() {
-                    // TODO: On Vulkan, may need to combine sync points instead of just using latest?
-                    sync = renderer
-                        .blit(&tex_fb, fb, rect, rect, TextureFilter::Linear)
+                let program = roll_off.and_then(|_| {
+                    Borrow::<GlesRenderer>::borrow(renderer.as_ref())
+                        .egl_context()
+                        .user_data()
+                        .get::<CaptureShader>()
+                        .and_then(|shader| shader.0.clone())
+                });
+                if let (Some((sdr_nits, peak_nits)), Some(program)) = (roll_off, program) {
+                    // The frame of an HDR output with HDR content: through the
+                    // capture shader, which brings it into the buffer's range.
+                    // Texel for texel as the copy below.
+                    let size = buffer_size.to_logical(1, Transform::Normal).to_physical(1);
+                    let mut frame = renderer.render(fb, size, Transform::Normal).map_err(
+                        RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering,
+                    )?;
+                    BorrowMut::<GlesFrame>::borrow_mut(frame.as_mut())
+                        .render_texture_from_to(
+                            tex,
+                            Rectangle::from_size(tex.size().to_f64()),
+                            Rectangle::from_size(size),
+                            &adjusted,
+                            // a copy, as the blit is: nothing of what the
+                            // buffer held before is blended in
+                            &[Rectangle::from_size(size)],
+                            Transform::Normal,
+                            1.0,
+                            Some(&program),
+                            &[
+                                Uniform::new("sdr_nits", sdr_nits),
+                                Uniform::new("peak_nits", peak_nits),
+                            ],
+                        )
+                        .map_err(GlMultiError::Render)
                         .map_err(
                             RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering,
                         )?;
+                    sync = frame.finish().map_err(
+                        RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering,
+                    )?;
+                } else {
+                    let tex_fb = renderer.bind(tex).map_err(
+                        RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering,
+                    )?;
+                    for rect in adjusted.iter().copied() {
+                        // TODO: On Vulkan, may need to combine sync points instead of just using latest?
+                        sync = renderer
+                            .blit(&tex_fb, fb, rect, rect, TextureFilter::Linear)
+                            .map_err(
+                                RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering,
+                            )?;
+                    }
                 }
                 if let Some(cursor_geometry) = pre_postprocess_data
                     .cursor_geometry
@@ -1791,7 +2251,9 @@ fn send_screencopy_result<'a>(
                             ),
                             *cursor_geometry,
                             &cursor_damage,
-                            &[*cursor_geometry],
+                            // a cursor is not opaque (and regions are relative
+                            // to the cursor, not to the output)
+                            &[],
                             Transform::Normal,
                             1.0,
                         )
@@ -1807,7 +2269,9 @@ fn send_screencopy_result<'a>(
                     )?;
                 }
             } else {
-                fb = Some(tex_fb);
+                fb = Some(renderer.bind(tex).map_err(
+                    RenderError::<<GlMultiRenderer as RendererSuper>::Error>::Rendering,
+                )?);
             }
         } else {
             sync = frame_result
@@ -1856,54 +2320,161 @@ fn send_screencopy_result<'a>(
     Ok(())
 }
 
+/// `cursor_plane`: where the cursor of an HDR output is kept in the display's
+/// encoding, when it is to go on the cursor plane. `cursor_changed`: the cursor
+/// texture was drawn to for this frame.
+#[allow(clippy::too_many_arguments)]
 fn postprocess_elements<'a>(
     renderer: &mut GlMultiRenderer<'a>,
     output: &Output,
     pre_postprocess_data: &PrePostprocessData,
     postprocess_state: &PostprocessState,
     screen_filter: &ScreenFilter,
+    hdr: Option<HdrParams>,
+    icc: Option<&IccOutput>,
+    mut cursor_plane: Option<&mut hdr_cursor::HdrCursorState>,
+    cursor_changed: bool,
 ) -> Vec<CosmicElement<GlMultiRenderer<'a>>> {
-    let postprocess_texture_shader = Borrow::<GlesRenderer>::borrow(renderer.as_ref())
-        .egl_context()
-        .user_data()
-        .get::<PostprocessShader>()
-        .expect("OffscreenShader should be available through `init_shaders`");
-
-    let mut elements: [Option<TextureShaderElement>; 2] = [None, None];
-    if let Some(cursor_texture) = postprocess_state.cursor_texture.as_ref() {
-        let cursor_geometry = pre_postprocess_data.cursor_geometry.unwrap();
-        let texture_elem = TextureRenderElement::from_texture_render_buffer(
-            cursor_geometry.loc.to_f64(),
-            cursor_texture,
-            None,
-            Some(Rectangle::new(
-                Point::from((0., 0.)),
-                cursor_geometry.size.to_logical(1).to_f64(),
-            )),
-            Some(
-                cursor_geometry
-                    .size
-                    .to_f64()
-                    .to_logical(output.current_scale().fractional_scale())
-                    .to_i32_round(),
+    let (plain_shader, icc_shader) = {
+        let data = Borrow::<GlesRenderer>::borrow(renderer.as_ref())
+            .egl_context()
+            .user_data();
+        (
+            data.get::<PostprocessShader>()
+                .expect("OffscreenShader should be available through `init_shaders`")
+                .0
+                .clone(),
+            data.get::<PostprocessIccShader>()
+                .and_then(|shader| shader.0.clone()),
+        )
+    };
+    // The ICC stage is in a program of its own and only that one has the
+    // `hdr_mode` and the table for it. Without the program (which
+    // `icc::desired` rules out) the frame is shown as it is.
+    let icc = icc.filter(|_| hdr.is_none()).zip(icc_shader);
+    let gamut_matrix = match (hdr, &icc) {
+        (Some(params), _) => params.gamut_matrix(),
+        (None, Some((profile, _))) => profile.matrix,
+        (None, None) => [1., 0., 0., 0., 1., 0., 0., 0., 1.],
+    };
+    let hdr_mode = match (hdr, &icc) {
+        (Some(params), _) => params.signal.shader_mode(),
+        (None, Some(_)) => ICC_SHADER_MODE,
+        (None, None) => 0.,
+    };
+    let icc_lut = icc.as_ref().map(|(profile, _)| &profile.lut);
+    let postprocess_texture_shader = match &icc {
+        Some((_, program)) => program.clone(),
+        None => plain_shader,
+    };
+    let uniforms = || {
+        let mut uniforms = vec![
+            Uniform::new("invert", if screen_filter.inverted { 1. } else { 0. }),
+            Uniform::new(
+                "color_mode",
+                screen_filter
+                    .color_filter
+                    .map(|val| val as u8 as f32)
+                    .unwrap_or(0.),
             ),
-            Kind::Cursor,
-        );
+            Uniform::new("hdr_mode", hdr_mode),
+            Uniform::new(
+                "hlg_gamma",
+                hdr.map(|params| params.hlg_gamma()).unwrap_or(1.2),
+            ),
+            Uniform::new("sdr_nits", hdr.map(|params| params.sdr_nits).unwrap_or(0.)),
+            Uniform::new(
+                "peak_nits",
+                hdr.map(|params| params.peak_nits).unwrap_or(0.),
+            ),
+            Uniform::new(
+                "gamut_matrix",
+                UniformValue::Matrix3x3 {
+                    matrices: vec![gamut_matrix],
+                    transpose: false,
+                },
+            ),
+        ];
+        if let Some(lut) = icc_lut {
+            uniforms.push(Uniform::new(
+                "icc_lut",
+                UniformValue::Matrix3x3 {
+                    matrices: lut.clone(),
+                    transpose: false,
+                },
+            ));
+        }
+        uniforms
+    };
 
-        elements[0] = Some(TextureShaderElement::new(
-            texture_elem,
-            postprocess_texture_shader.0.clone(),
-            vec![
-                Uniform::new("invert", if screen_filter.inverted { 1. } else { 0. }),
-                Uniform::new(
-                    "color_mode",
-                    screen_filter
-                        .color_filter
-                        .map(|val| val as u8 as f32)
-                        .unwrap_or(0.),
-                ),
-            ],
-        ));
+    let cursor = postprocess_state
+        .cursor_texture
+        .as_ref()
+        .zip(pre_postprocess_data.cursor_geometry);
+    if cursor.is_none()
+        && let Some(state) = cursor_plane.as_deref_mut()
+    {
+        state.clear();
+    }
+
+    let mut plane_cursor = None;
+    let mut elements: [Option<TextureShaderElement>; 2] = [None, None];
+    if let Some((cursor_texture, cursor_geometry)) = cursor {
+        let cursor_size = cursor_geometry
+            .size
+            .to_f64()
+            .to_logical(output.current_scale().fractional_scale())
+            .to_i32_round();
+
+        // In the display's encoding and in main memory, for the cursor plane
+        if let Some((state, params)) = cursor_plane.zip(hdr)
+            && let Some(buffer) = state.buffer(
+                BorrowMut::<GlesRenderer>::borrow_mut(renderer.as_mut()),
+                cursor_texture,
+                cursor_geometry.size,
+                cursor_changed,
+                hdr_cursor::Encoding {
+                    hdr: params,
+                    filter: screen_filter.clone(),
+                },
+                postprocess_texture_shader.clone(),
+                uniforms(),
+            )
+        {
+            plane_cursor = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                cursor_geometry.loc.to_f64(),
+                buffer,
+                None,
+                None,
+                Some(cursor_size),
+                Kind::Cursor,
+            )
+            .inspect_err(|err| {
+                debug!(?err, "Failed to import the encoded cursor");
+            })
+            .ok();
+        }
+
+        if plane_cursor.is_none() {
+            let texture_elem = TextureRenderElement::from_texture_render_buffer(
+                cursor_geometry.loc.to_f64(),
+                cursor_texture,
+                None,
+                Some(Rectangle::new(
+                    Point::from((0., 0.)),
+                    cursor_geometry.size.to_logical(1).to_f64(),
+                )),
+                Some(cursor_size),
+                Kind::Cursor,
+            );
+
+            elements[0] = Some(TextureShaderElement::new(
+                texture_elem,
+                postprocess_texture_shader.clone(),
+                uniforms(),
+            ));
+        }
     }
 
     let texture_elem = TextureRenderElement::from_texture_render_buffer(
@@ -1926,20 +2497,29 @@ fn postprocess_elements<'a>(
     );
     elements[1] = Some(TextureShaderElement::new(
         texture_elem,
-        postprocess_texture_shader.0.clone(),
-        vec![
-            Uniform::new("invert", if screen_filter.inverted { 1. } else { 0. }),
-            Uniform::new(
-                "color_mode",
-                screen_filter
-                    .color_filter
-                    .map(|val| val as u8 as f32)
-                    .unwrap_or(0.),
-            ),
-        ],
+        postprocess_texture_shader,
+        uniforms(),
     ));
 
-    constrain_render_elements(
+    // Already where and how the display gets it: none of the wrapping does
+    // anything, it only makes it the type of a cursor.
+    let plane_cursor = plane_cursor.map(|elem| {
+        CosmicElement::Cursor(RescaleRenderElement::from_element(
+            RescaleRenderElement::from_element(
+                RelocateRenderElement::from_element(
+                    CursorRenderElement::Static(elem),
+                    Point::from((0, 0)),
+                    Relocate::Relative,
+                ),
+                Point::from((0, 0)),
+                1.0,
+            ),
+            Point::from((0, 0)),
+            1.0,
+        ))
+    });
+
+    let rest = constrain_render_elements(
         elements.into_iter().flatten(),
         (0, 0),
         Rectangle::from_size(
@@ -1954,6 +2534,7 @@ fn postprocess_elements<'a>(
         ConstrainAlign::CENTER,
         postprocess_state.output_config.fractional_scale,
     )
-    .map(CosmicElement::<GlMultiRenderer>::Postprocess)
-    .collect::<Vec<_>>()
+    .map(CosmicElement::<GlMultiRenderer>::Postprocess);
+
+    plane_cursor.into_iter().chain(rest).collect::<Vec<_>>()
 }

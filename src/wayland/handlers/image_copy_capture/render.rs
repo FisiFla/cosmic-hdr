@@ -268,7 +268,7 @@ where
         session_user_data.offscreen = None;
     }
 
-    let SessionUserData { dt, offscreen } = &mut *session_user_data;
+    let SessionUserData { dt, offscreen, .. } = &mut *session_user_data;
     let mut fb = offscreen
         .as_mut()
         .map(|(_, tex)| renderer.bind(tex).map_err(DTError::Rendering))

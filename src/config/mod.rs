@@ -50,7 +50,8 @@ use cosmic::config::CosmicTk;
 pub use cosmic_comp_config::EdidProduct;
 use cosmic_comp_config::{
     ActivationPolicy, AppearanceConfig, CosmicCompConfig, CursorHideConfig, DecorationPreference,
-    KeyboardConfig, TileBehavior, XkbConfig, XwaylandDescaling, XwaylandEavesdropping, ZoomConfig,
+    HdrOutputConfig, KeyboardConfig, TileBehavior, XkbConfig, XwaylandDescaling,
+    XwaylandEavesdropping, ZoomConfig,
     input::{DeviceState as InputDeviceState, InputConfig, TouchpadOverride},
     output::comp::{
         OutputConfig, OutputInfo, OutputState, OutputsConfig, TransformDef, load_outputs,
@@ -341,6 +342,9 @@ impl Config {
                 .a11y_state
                 .set_screen_filter(filter_conf.color_filter);
         });
+
+        crate::backend::kms::hdr::set_config(&cosmic_comp_config.hdr_outputs);
+        crate::backend::kms::icc::set_config(&cosmic_comp_config.icc_outputs);
 
         Config {
             dynamic_conf: Self::load_dynamic(&xdg),
@@ -1030,6 +1034,27 @@ fn config_changed(config: cosmic_config::Config, keys: Vec<String>, state: &mut 
                         }
                     }
                 }
+            }
+            "icc_outputs" => {
+                let new = get_config::<HashMap<String, String>>(&config, "icc_outputs");
+                if new != state.common.config.cosmic_conf.icc_outputs {
+                    state.common.config.cosmic_conf.icc_outputs = new;
+                    state
+                        .backend
+                        .icc_config_changed(&state.common.config.cosmic_conf.icc_outputs);
+                }
+            }
+            "hdr_outputs" => {
+                let new = get_config::<HashMap<String, HdrOutputConfig>>(&config, "hdr_outputs");
+                if new != state.common.config.cosmic_conf.hdr_outputs {
+                    state.common.config.cosmic_conf.hdr_outputs = new;
+                    state
+                        .backend
+                        .hdr_config_changed(&state.common.config.cosmic_conf.hdr_outputs);
+                }
+                // also when nothing changed here: the stored value may still
+                // name a connector whose display has an id now
+                state.migrate_hdr_config();
             }
             "activation_policy" => {
                 let new = get_config::<ActivationPolicy>(&config, "activation_policy");

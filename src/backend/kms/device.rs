@@ -101,6 +101,9 @@ pub struct Device {
 
     pub texture_formats: FormatSet,
     event_token: Option<RegistrationToken>,
+    // Must stay the last field: fields drop in declaration order, and the guard must
+    // only be told about a clean shutdown after `drm` (whose drop resets the connectors).
+    _hdr_guard: Option<crate::hdr_guard::HdrGuard>,
 }
 
 #[derive(Debug)]
@@ -358,6 +361,7 @@ impl State {
             self.common.remove_output(&output);
         }
 
+        self.backend.kms().publish_hdr_state();
         self.backend.kms().refresh_used_devices()?;
         Ok(outputs_added)
     }
@@ -623,6 +627,7 @@ impl State {
             self.common.output_configuration_state.update();
         }
 
+        backend.publish_hdr_state();
         backend.refresh_used_devices()?;
 
         if let Some(fd) = device_fd {
@@ -701,6 +706,17 @@ impl Device {
                 LibSeatError::FailedToOpenDevice(errno) => DeviceError::IO(errno),
                 err => DeviceError::Seat(err),
             })?;
+
+        let hdr_guard = match crate::hdr_guard::spawn(std::os::fd::AsFd::as_fd(&fd)) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                warn!(
+                    ?err,
+                    "Failed to start the HDR guard, HDR may survive a crash"
+                );
+                None
+            }
+        };
 
         let (drm, notifier) = DrmDevice::new(fd.clone(), false).map_err(DeviceError::Drm)?;
         let dev_node = DrmNode::from_dev_id(dev).map_err(DeviceError::Node)?;
@@ -807,6 +823,7 @@ impl Device {
 
             texture_formats,
             event_token: Some(token),
+            _hdr_guard: hdr_guard,
         })
     }
 
@@ -908,7 +925,8 @@ impl LockedDevice<'_> {
                 .collect::<HashMap<_, _>>();
 
             for (crtc, compositor) in self.drm.compositors().iter() {
-                let elements = match output_map.get(crtc) {
+                let hdr = output_map.get(crtc).is_some_and(super::hdr::engaged);
+                let elements = match output_map.get(crtc).filter(|_| !hdr) {
                     Some(output) => output_elements(
                         Some(&self.inner.render_node),
                         renderer,
@@ -924,11 +942,20 @@ impl LockedDevice<'_> {
                 };
 
                 let mut compositor = compositor.lock().unwrap();
-                compositor.render_frame(renderer, &elements, CLEAR_COLOR, FrameFlags::empty())?;
+                let clear_color = if hdr { super::hdr::BLACK } else { CLEAR_COLOR };
+                compositor.render_frame(renderer, &elements, clear_color, FrameFlags::empty())?;
                 if let Err(err) = compositor.commit_frame()
                     && !matches!(err, FrameError::EmptyFrame)
                 {
                     return Err(err.into());
+                }
+            }
+
+            // HDR outputs were committed black above, and nothing else
+            // guarantees that their own thread draws again.
+            for surface in self.inner.surfaces.values() {
+                if surface.is_active() && super::hdr::engaged(&surface.output) {
+                    surface.schedule_render();
                 }
             }
         }
@@ -1060,6 +1087,14 @@ impl InnerDevice {
             populate_modes(drm, &output, conn, new_config, position)
                 .with_context(|| "Failed to enumerate connector modes")?;
 
+            // Read every time: the output object is kept when another display
+            // takes the connector in the same hot-plug event.
+            super::hdr::set_capability(&output, hdr_capability(drm, conn));
+            evlh.insert_idle(|state| {
+                state.migrate_hdr_config();
+                state.backend.kms().publish_hdr_state();
+            });
+
             let has_surface = if let Some(crtc) = maybe_crtc {
                 drm_helpers::clear_gamma(drm, crtc)
                     .with_context(|| "Failed to set property GAMMA_LUT")?;
@@ -1190,6 +1225,17 @@ impl InnerDevice {
         }
 
         Ok(())
+    }
+}
+
+/// What the display on `conn` and the connector itself can do for HDR.
+fn hdr_capability(drm: &DrmDevice, conn: connector::Handle) -> super::hdr::HdrCapability {
+    super::hdr::HdrCapability {
+        connector: drm_helpers::connector_supports_hdr(drm, conn),
+        max_bpc_property: matches!(drm_helpers::get_max_bpc(drm, conn), Ok(Some(_))),
+        edid: drm_helpers::edid_blob(drm, conn)
+            .ok()
+            .and_then(|blob| cosmic_comp_color::edid::parse(&blob)),
     }
 }
 

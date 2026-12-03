@@ -41,6 +41,8 @@ pub mod config;
 pub mod dbus;
 #[cfg(feature = "debug")]
 pub mod debug;
+pub mod hdr_guard;
+pub mod hdr_report;
 pub mod hooks;
 pub mod input;
 pub mod libei;
@@ -194,6 +196,9 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
     if let Err(err) = theme::watch_theme(event_loop.handle()) {
         warn!(?err, "Failed to watch theme");
     }
+    if let Err(err) = utils::term_signal::watch(&event_loop.handle()) {
+        warn!(?err, "Failed to watch termination signals");
+    }
 
     // run the event loop
     event_loop.run(None, &mut state, |state| {
@@ -262,6 +267,9 @@ pub fn run(hooks: crate::hooks::Hooks) -> Result<(), Box<dyn Error>> {
     // because the event loop has stopped; an unconditional join in Surface::Drop
     // would instead deadlock against apply_config_for_outputs.
     if let BackendData::Kms(kms) = &mut state.backend {
+        // Not for outputs with HDR signalling: these need that commit, or the
+        // next DRM master inherits a connector that announces HDR.
+        kms.drop_hdr_surfaces();
         // Release master first so the surface drop path skips its blocking commit.
         for device in kms.drm_devices.values_mut() {
             device.drm.pause();

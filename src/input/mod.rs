@@ -2622,8 +2622,10 @@ impl State {
             && (Keysym::XF86_Switch_VT_1.raw()..=Keysym::XF86_Switch_VT_12.raw())
                 .contains(&handle.modified_sym().raw())
         {
+            let loop_handle = self.common.event_loop_handle.clone();
             if let Err(err) = self.backend.kms().switch_vt(
                 (handle.modified_sym().raw() - Keysym::XF86_Switch_VT_1.raw() + 1) as i32,
+                &loop_handle,
             ) {
                 error!(?err, "Failed switching virtual terminal.");
             }
