@@ -148,6 +148,7 @@ A version is `<COSMIC release>+hdr<N>`. It is written in four places:
 
 ```sh
 packaging/tag-release.sh 1.12.0+hdr1       # checks the four, tags the four trees, pushes the tags
+                                           # (not with a separate public copy: see Publishing)
 packaging/make-source.sh 1.12.0+hdr1 OUT   # the source archive for the deb and rpm builds
 ```
 
@@ -231,6 +232,26 @@ the git identity and the serial numbers of the connected displays, and
 checks that EDID test data has no serial number; a hit stops it. It pushes
 nothing: publishing is creating the empty repository and two `git push`
 commands, which the script prints.
+
+After that the public repository has a history of its own, and later
+changes are carried into the same `OUTDIR` (or a clone of the public
+repository) by
+
+```sh
+packaging/update-public.sh OUTDIR 'What changed, for public readers'
+packaging/update-public.sh --release OUTDIR 'COSMIC HDR 1.12.0+hdr2'
+```
+
+It runs `make-public.sh` (with its search) into a temporary directory and
+puts each tree that changed on top of its public branch as one commit, so
+nothing public is rewritten; a fork that was rebased gets its new upstream
+commit as a second parent. `--release` also makes the four tags there, and
+is then what a release is tagged with: `tag-release.sh` would tag the
+development repository, whose packages carry the wrong address. The
+script refuses when a public branch has commits it did not write (a
+merged pull request must come into the development trees first) and
+prints the `git push` commands instead of pushing. Pushing `v<version>`
+starts the package builds, so it goes last.
 
 `PROGRESS.md` and the plans are marked `export-ignore` in `.gitattributes`
 and are in neither the published tree nor the source archive.

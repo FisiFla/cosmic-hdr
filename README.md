@@ -39,6 +39,20 @@ a machine (see below) is the most useful thing you can send.
 
 ## Install
 
+The [latest release](https://github.com/FisiFla/cosmic-hdr/releases/latest)
+has a package for each of these. Download the one for your distribution
+and install it:
+
+```sh
+sudo pacman -U cosmic-hdr-1.12.0+hdr1-1-x86_64.pkg.tar.zst     # Arch, CachyOS
+sudo apt install ./cosmic-hdr_1.12.0+hdr1_amd64.deb            # Pop!_OS 24.04
+sudo dnf install ./cosmic-hdr-1.12.0+hdr1-1.fc45.x86_64.rpm    # Fedora 45
+```
+
+`SHA256SUMS` beside them has their checksums
+(`sha256sum -c --ignore-missing SHA256SUMS`). The sections below say what
+was tried on each distribution and how to build the package yourself.
+
 All three packages install the same files: `cosmic-hdr` and
 `start-cosmic-hdr` and the panel applet in `/usr/bin`, the compositor and
 the settings app in `/usr/lib/cosmic-hdr`, and the login entry. Building takes a while (two
@@ -51,6 +65,8 @@ use. Also built in a clean Arch container and tried in an Arch virtual
 machine that was given the author's graphics card: with Arch's own kernel
 and NVIDIA driver, the HDR signal, the desktop and HDR video in mpv came out
 as on the author's install.
+
+To build the package yourself:
 
 ```sh
 cd packaging/arch
@@ -77,8 +93,8 @@ update in December 2026. The HDR session ran with both, but after such an
 update it tells you once that it is out of step with COSMIC (see the table
 under "When something does not work").
 
-It asks for the distribution's own Rust, 1.95 or later, as COSMIC 1.12
-itself does. Plain Ubuntu 24.04 has neither that nor COSMIC 1.12: build from
+Building the package asks for the distribution's own Rust, 1.95 or later,
+as COSMIC 1.12 itself does. Plain Ubuntu 24.04 has neither that nor COSMIC 1.12: build from
 source there (below), or use Pop!_OS's packages.
 
 ```sh
@@ -95,6 +111,8 @@ Built in a Fedora 45 container and tried in a Fedora 45 virtual machine: the
 package installs, both login entries start, and removing it leaves nothing
 behind. HDR itself was not tried on Fedora: that virtual machine had no
 graphics card or HDR display.
+
+To build the package yourself:
 
 ```sh
 sh packaging/make-source.sh 1.12.0+hdr1 ~/rpmbuild/SOURCES

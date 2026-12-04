@@ -34,6 +34,8 @@
 #
 # Nothing is pushed. Publishing is: create the empty repository at URL, then
 #   git -C OUTDIR push URL --all && git -C OUTDIR push URL --tags
+# Later changes go into OUTDIR with update-public.sh, which wants to know
+# what was written last: refs/written/<branch>, here and never pushed.
 set -eu
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 
@@ -222,6 +224,7 @@ Packaging, tools and documentation. The compositor, its DRM library and
 the settings application are the branches comp/hdr, smithay/hdr and
 settings/hdr."
 git -C "$OUT" tag -a -m "COSMIC HDR $VERSION" "v$VERSION"
+git -C "$OUT" update-ref refs/written/main refs/heads/main
 
 while read -r dir branch upstream base name; do
     head=$(git -C "$ROOT/$dir" rev-parse HEAD)
@@ -236,6 +239,7 @@ $upstream at $name
     # parent is upstream's.
     git -C "$ROOT/$dir" push -q "$OUT" "$commit:refs/heads/$branch"
     git -C "$OUT" tag -a -m "COSMIC HDR $VERSION" "${branch%/hdr}/v$VERSION" "$branch"
+    git -C "$OUT" update-ref "refs/written/$branch" "refs/heads/$branch"
     [ "$(git -C "$OUT" rev-parse "$branch^{tree}")" = "$(git -C "$ROOT/$dir" rev-parse "$head^{tree}")" ] ||
         fail "$branch in $OUT is not $dir at $head"
 done < "$WORK/forks"
