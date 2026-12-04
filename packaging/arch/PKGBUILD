@@ -1,0 +1,101 @@
+# COSMIC HDR: the COSMIC compositor with native HDR, as a second login entry
+# beside stock COSMIC. Nothing of stock COSMIC is replaced.
+#
+# The sources are four trees: this one (packaging, tools, docs) and the forks
+# of cosmic-comp, smithay and cosmic-settings, which packaging/fetch-sources.sh
+# checks out inside this one. A release is four tags (packaging/tag-release.sh): v<pkgver> on this tree and
+# comp/v<pkgver>, smithay/v<pkgver>, settings/v<pkgver> on the forks.
+#
+# To build something that is not tagged yet, name the commits:
+#   COSMIC_HDR_TOP=<commit> COSMIC_HDR_COMP=<commit> \
+#   COSMIC_HDR_SMITHAY=<commit> COSMIC_HDR_SETTINGS=<commit> makepkg
+# COSMIC_HDR_REPO=<url> takes the four trees from another copy of the
+# repository (a mirror, or file:///path/to/a/checkout that has fetched them;
+# makepkg does not use your git credentials).
+
+pkgname=cosmic-hdr
+pkgver=1.12.0+hdr1
+pkgrel=1
+pkgdesc='COSMIC desktop with native HDR, as a login entry beside stock COSMIC'
+arch=('x86_64')
+url='https://github.com/FisiFla/cosmic-hdr'
+license=('GPL-3.0-only')
+depends=(
+  'cosmic-comp>=1:1.12.0'
+  'cosmic-session>=1:1.12.0'
+  'cosmic-settings>=1:1.12.0'
+  'dav1d'
+  'glibc'
+  'libdisplay-info'
+  'libgcc'
+  'libinput'
+  'libseat.so'
+  'libxkbcommon'
+  'mesa'
+  'pixman'
+  'systemd-libs'
+)
+makedepends=('cargo' 'git')
+optdepends=('mpv: cosmic-hdr calibrate (finding the display'"'"'s peak brightness)')
+# C objects with GCC's LTO in them do not link into a Rust program.
+# No debug package: the binaries are what `cosmic-hdr report` identifies by
+# content, and linking the compositor with full debug information takes more
+# memory than a small builder has.
+options=('!lto' '!debug')
+install=cosmic-hdr.install
+
+_repo=${COSMIC_HDR_REPO:-https://github.com/FisiFla/cosmic-hdr.git}
+_top=${COSMIC_HDR_TOP:+commit=$COSMIC_HDR_TOP}
+_top=${_top:-tag=v$pkgver}
+_comp=${COSMIC_HDR_COMP:-comp/v$pkgver}
+_smithay=${COSMIC_HDR_SMITHAY:-smithay/v$pkgver}
+_settings=${COSMIC_HDR_SETTINGS:-settings/v$pkgver}
+
+source=("cosmic-hdr::git+$_repo#$_top")
+sha256sums=('SKIP')
+
+prepare() {
+  sh cosmic-hdr/packaging/fetch-sources.sh "$_comp" "$_smithay" "$_settings"
+
+  local target
+  target=$(rustc -vV | sed -n 's/^host: //p')
+  cargo fetch --locked --target "$target" --manifest-path cosmic-hdr/cosmic-comp/Cargo.toml
+  cargo fetch --locked --target "$target" --manifest-path cosmic-hdr/cosmic-settings/Cargo.toml
+}
+
+# The binaries keep source paths for their panic messages: not the builder's
+# directories.
+_paths() {
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir/cosmic-hdr=/usr/src/cosmic-hdr --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/usr/src/cargo"
+}
+
+build() {
+  _paths
+  cd cosmic-hdr
+  cargo build --frozen --release --manifest-path cosmic-comp/Cargo.toml \
+    -p cosmic-comp -p cosmic-hdr
+  cargo build --frozen --release --manifest-path cosmic-settings/Cargo.toml \
+    -p cosmic-settings
+  # By itself: built together with cosmic-settings, both would get the
+  # union of their libcosmic features, and the settings app is tested as it is.
+  cargo build --frozen --release --manifest-path cosmic-settings/Cargo.toml \
+    -p cosmic-hdr-applet
+}
+
+check() {
+  _paths
+  cd cosmic-hdr
+  cargo test --frozen --manifest-path cosmic-comp/Cargo.toml \
+    -p cosmic-hdr -p cosmic-comp-color -p cosmic-comp-config
+}
+
+package() {
+  cd cosmic-hdr
+  COMP=cosmic-comp/target/release/cosmic-comp \
+  CLI=cosmic-comp/target/release/cosmic-hdr \
+  SETTINGS=cosmic-settings/target/release/cosmic-settings \
+  APPLET=cosmic-settings/target/release/cosmic-hdr-applet \
+  DESTDIR="$pkgdir" \
+    sh packaging/install-files.sh
+  install -Dm0644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

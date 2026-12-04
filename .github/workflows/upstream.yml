@@ -1,0 +1,30 @@
+# Says once a week whether the three forks still apply to COSMIC's newest
+# release and to its development branch (packaging/try-rebase.sh). The job
+# fails when one of them has a real conflict, and GitHub mails that.
+# packaging/rebase.sh then does the move.
+name: upstream
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  try:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The three forks
+        run: |
+          git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          sh packaging/fetch-sources.sh origin/comp/hdr origin/smithay/hdr origin/settings/hdr
+      - name: Newest release
+        run: sh packaging/try-rebase.sh
+      - name: Development branch
+        if: always()
+        run: sh packaging/try-rebase.sh master

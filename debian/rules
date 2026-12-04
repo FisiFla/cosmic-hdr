@@ -1,0 +1,46 @@
+#!/usr/bin/make -f
+# Builds from this tree with the three forks checked out inside it
+# (packaging/fetch-sources.sh). Cargo downloads the crates: the build needs
+# the network.
+
+# Pop!_OS builds its own cosmic-settings with this feature.
+SETTINGS_FEATURES ?= pop-os
+
+# The binaries keep source paths for their panic messages: not the builder's
+# directories.
+CARGO_HOME ?= $(HOME)/.cargo
+export RUSTFLAGS += --remap-path-prefix=$(CURDIR)=/usr/src/cosmic-hdr \
+	--remap-path-prefix=$(CARGO_HOME)=/usr/src/cargo
+
+%:
+	dh $@
+
+override_dh_auto_clean:
+
+override_dh_auto_build:
+	cargo build --locked --release --manifest-path cosmic-comp/Cargo.toml \
+		-p cosmic-comp -p cosmic-hdr
+	cargo build --locked --release --manifest-path cosmic-settings/Cargo.toml \
+		-p cosmic-settings $(if $(SETTINGS_FEATURES),--features $(SETTINGS_FEATURES))
+	# By itself: built together with cosmic-settings, both would get the union
+	# of their libcosmic features, and the settings app is tested as it is.
+	cargo build --locked --release --manifest-path cosmic-settings/Cargo.toml \
+		-p cosmic-hdr-applet
+
+# --all-targets leaves the documentation tests out: there are none, and
+# Pop!_OS 24.04's rustdoc does not start (it cannot find its libLLVM), which
+# fails `cargo test` after every real test has passed.
+override_dh_auto_test:
+	cargo test --locked --manifest-path cosmic-comp/Cargo.toml --all-targets \
+		-p cosmic-hdr -p cosmic-comp-color -p cosmic-comp-config
+
+override_dh_auto_install:
+	COMP=cosmic-comp/target/release/cosmic-comp \
+	CLI=cosmic-comp/target/release/cosmic-hdr \
+	SETTINGS=cosmic-settings/target/release/cosmic-settings \
+	APPLET=cosmic-settings/target/release/cosmic-hdr-applet \
+	DESTDIR=$(CURDIR)/debian/cosmic-hdr \
+		sh packaging/install-files.sh
+
+# The compositor is not a library: nothing links against /usr/lib/cosmic-hdr.
+override_dh_makeshlibs:

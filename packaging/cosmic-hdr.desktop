@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=COSMIC (HDR)
+Comment=COSMIC desktop with the native HDR compositor build
+Exec=@BINDIR@/start-cosmic-hdr
+Type=Application
+DesktopNames=COSMIC

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=HDR
+Comment=Switch HDR on and off for a display and set the brightness of the desktop
+Type=Application
+Exec=@BINDIR@/cosmic-hdr-applet
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Display;Brightness;
+Icon=cosmic-hdr-applet-symbolic
+StartupNotify=true
+NoDisplay=true
+X-CosmicApplet=true
+X-OverflowPriority=10

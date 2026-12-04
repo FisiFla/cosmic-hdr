@@ -1,0 +1,4 @@
+# Development notes: not part of a source archive (packaging/make-source.sh).
+PROGRESS.md export-ignore
+PLAN.md export-ignore
+PLAN-2.md export-ignore

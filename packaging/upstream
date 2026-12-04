@@ -1,0 +1,6 @@
+# The upstream commit each fork is built on. One line per tree:
+#   directory  branch  upstream repository  upstream commit  its name there
+# Changed by a rebase onto a new COSMIC release; read by make-public.sh.
+cosmic-comp      comp/hdr      https://github.com/pop-os/cosmic-comp.git      0681eaf68324d2afd8cac175d1e10a22b7d34cdf  epoch-1.12.0
+smithay          smithay/hdr   https://github.com/Smithay/smithay.git         8a270232f1bfc416c781273c98a3f52a812a0bba  master@8a27023
+cosmic-settings  settings/hdr  https://github.com/pop-os/cosmic-settings.git  33991c179a75e736b43488c6fc67af7604b5a3fa  epoch-1.12.0

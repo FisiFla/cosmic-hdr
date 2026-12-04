@@ -1,0 +1,86 @@
+name: Bug report
+description: Something about HDR, or about the COSMIC (HDR) session, does not work
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you post, look at the table in
+        "When something does not work"
+        in the README. It covers several common cases.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Describe what you saw, and what you expected to see instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      description: What did you do, in order, before the problem appeared? Include the program and the file, if one was involved.
+      placeholder: |
+        1.
+        2.
+        3.
+
+  - type: input
+    id: distribution
+    attributes:
+      label: Distribution and version
+      description: For example "Pop!_OS 24.04". Also give the COSMIC version if you know it.
+      placeholder: "Distribution, version, COSMIC version"
+    validations:
+      required: true
+
+  - type: input
+    id: graphics
+    attributes:
+      label: Graphics card and driver version
+      description: For example "NVIDIA RTX 3090, driver 620.73".
+      placeholder: "Card, driver version"
+    validations:
+      required: true
+
+  - type: input
+    id: display
+    attributes:
+      label: Display model, and how it is connected
+      description: Give the model name, and whether it is connected by HDMI or DisplayPort, directly or through a receiver.
+      placeholder: "Model; HDMI or DisplayPort; directly or through a receiver"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: installed
+    attributes:
+      label: How did you install it?
+      options:
+        - Arch package
+        - Fedora package
+        - Pop!_OS package
+        - Built from source
+    validations:
+      required: true
+
+  - type: textarea
+    id: report
+    attributes:
+      label: The report file
+      description: |
+        If you can, run `cosmic-hdr report` in the COSMIC (HDR) session while the problem is visible. It writes a file called `cosmic-hdr-report.txt`. Attach that file to this issue by dragging it into the box.
+
+        The README says of this file: "Display serial numbers are removed, with them the free text and the vendor data in a display's EDID that is not known to be harmless, and your home directory is written as `~`. Read it before you post it anywhere."
+      placeholder: "Drag cosmic-hdr-report.txt into this box."
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: plain-cosmic
+    attributes:
+      label: Checks
+      options:
+        - label: The problem does not happen in the plain COSMIC session (the login entry without HDR)
+          required: false

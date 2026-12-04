@@ -1,0 +1,20 @@
+# tools/install.sh puts its own cosmic-hdr into /usr/local/bin, which comes
+# before /usr/bin in PATH.
+_source_install() {
+  [ -e /opt/cosmic-hdr ] || [ -L /usr/local/bin/cosmic-hdr ] || return 0
+  echo 'An install from source is still there (/opt/cosmic-hdr, /usr/local/bin/cosmic-hdr),'
+  echo 'and its cosmic-hdr command is found before this one. tools/uninstall.sh removes it.'
+}
+
+post_install() {
+  echo 'Log out and pick "COSMIC (HDR)" at the login screen.'
+  echo 'HDR is switched on per display in Settings -> Displays, or with `cosmic-hdr on`.'
+  /usr/bin/start-cosmic-hdr --check || true
+  _source_install
+}
+
+post_upgrade() {
+  echo 'The new build runs from the next login to "COSMIC (HDR)".'
+  /usr/bin/start-cosmic-hdr --check || true
+  _source_install
+}

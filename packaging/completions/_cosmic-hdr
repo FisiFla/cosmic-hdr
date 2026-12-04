@@ -1,0 +1,107 @@
+#compdef cosmic-hdr
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# zsh completion for cosmic-hdr.
+
+# Adds the connector names of connected outputs, read from sysfs.
+__cosmic_hdr_outputs() {
+  local dir st name
+  local -a outs
+  for dir in /sys/class/drm/card*-*(N-/); do
+    [[ -r $dir/status ]] || continue
+    read -r st < "$dir/status" || continue
+    [[ $st == connected ]] || continue
+    name=${dir:t}
+    outs+=("${name#card*-}")
+  done
+  (( ${#outs} )) && compadd -X 'connected output' -- "${outs[@]}"
+}
+
+# Words are $words[1..CURRENT]; $words[2] is the subcommand. The number of
+# arguments typed after the subcommand and before the cursor is CURRENT - 3.
+_cosmic-hdr() {
+  local -a commands
+  local cmd npos
+  commands=(
+    'status:show the settings and the connected outputs'
+    'on:drive the output as HDR'
+    'off:back to SDR'
+    'brightness:luminance of SDR white (desktop brightness)'
+    'peak:brightest luminance sent to the panel, or auto'
+    'gamut:stretch SDR colours towards the panel gamut'
+    'calibrate:find the panel peak by eye (needs mpv)'
+    'force:send HDR although the display does not announce it'
+    'profile:use an ICC profile for the output, or none'
+    'report:write a file for a bug report'
+    'run:start a game or a player set up for HDR'
+    'help:show the usage text'
+    '--help:show the usage text'
+    '--version:show the version'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'cosmic-hdr command' commands
+    return
+  fi
+
+  cmd=$words[2]
+  npos=$(( CURRENT - 3 ))
+
+  case $cmd in
+    on|off|calibrate)
+      (( npos == 0 )) && __cosmic_hdr_outputs
+      ;;
+    brightness|gamut)
+      if (( npos == 0 )); then
+        if [[ $cmd == brightness ]]; then
+          _message 'nits'
+        else
+          _message 'percent'
+        fi
+      elif (( npos == 1 )); then
+        __cosmic_hdr_outputs
+      fi
+      ;;
+    peak)
+      if (( npos == 0 )); then
+        compadd -X 'auto: what the display reports' -- auto
+        _message 'nits'
+      elif (( npos == 1 )); then
+        __cosmic_hdr_outputs
+      fi
+      ;;
+    force)
+      if (( npos == 0 )); then
+        compadd -- on off
+      elif (( npos == 1 )); then
+        __cosmic_hdr_outputs
+      fi
+      ;;
+    profile)
+      if (( npos == 0 )); then
+        _alternative \
+          'none:no profile:(none)' \
+          'profiles:ICC profile:_files -g "*.[iI][cC][cmCM]"'
+      elif (( npos == 1 )); then
+        __cosmic_hdr_outputs
+      fi
+      ;;
+    report)
+      (( npos == 0 )) && _files
+      ;;
+    run)
+      if (( npos == 0 )) && [[ $PREFIX == -* ]]; then
+        compadd -- --print
+      else
+        # The program and its arguments, completed as if typed by themselves.
+        local skip=2
+        [[ $words[3] == --print ]] && skip=3
+        shift $skip words
+        (( CURRENT -= skip ))
+        _normal
+      fi
+      ;;
+  esac
+}
+
+_cosmic-hdr "$@"

@@ -1,0 +1,46 @@
+Source: cosmic-hdr
+Section: x11
+Priority: optional
+Maintainer: COSMIC HDR packaging <flavio@fisicaro.xyz>
+Build-Depends:
+    cargo,
+    debhelper-compat (= 13),
+    git,
+    libdav1d-dev,
+    libdisplay-info-dev,
+    libegl1-mesa-dev,
+    libfontconfig-dev,
+    libgbm-dev,
+    libinput-dev,
+    libpixman-1-dev,
+    libseat-dev,
+    libsystemd-dev,
+    libudev-dev,
+    libwayland-dev,
+    libxcb1-dev,
+    libxkbcommon-dev,
+    pkg-config,
+    rustc (>= 1.95),
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+Homepage: https://github.com/FisiFla/cosmic-hdr
+
+# cosmic-comp without a version: Pop!_OS numbers its compositor package
+# 0.1~<date>, whatever COSMIC it holds. cosmic-session and cosmic-settings
+# carry the COSMIC version there.
+Package: cosmic-hdr
+Architecture: amd64 arm64
+Depends:
+    ${misc:Depends},
+    ${shlibs:Depends},
+    cosmic-comp,
+    cosmic-session (>= 1.12.0~),
+    cosmic-settings (>= 1.12.0~),
+Suggests: mpv
+Description: COSMIC desktop with native HDR, as a login entry beside stock COSMIC
+ A build of the COSMIC compositor that drives displays as HDR10: an SDR
+ desktop at a brightness you choose, HDR video and games through the Wayland
+ colour management protocol, and an HDR switch per display in Settings.
+ .
+ It is installed beside stock COSMIC and replaces none of its files. Pick
+ "COSMIC (HDR)" at the login screen to use it; the stock entry stays as it is.

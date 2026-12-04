@@ -1,0 +1,59 @@
+.\" SPDX-License-Identifier: GPL-3.0-only
+.TH START\-COSMIC\-HDR 1 "" "COSMIC HDR" "User Commands"
+.SH NAME
+start\-cosmic\-hdr \- start COSMIC with the HDR build of its compositor
+.SH SYNOPSIS
+.B start\-cosmic\-hdr
+[\fB\-\-check\fR | \fB\-\-print\fR | \fB\-\-notify\fR]
+.SH DESCRIPTION
+Starts COSMIC with the HDR build of its compositor. The session is started by
+the distribution's own
+.BR start\-cosmic ,
+read anew at every login, with one change: cosmic-session is told which
+compositor to run.
+.PP
+When
+.B start\-cosmic
+does not look the way this expects (after an update of COSMIC, say), stock
+COSMIC is started instead, and the journal says why. An update can therefore
+not leave the login entry unusable.
+.PP
+The HDR compositor is made from one release of COSMIC. When the distribution
+moves to another release, the two are out of step. The session still starts
+with the HDR compositor, and the user is told once with a notification that it
+may misbehave until this package catches up.
+.SH OPTIONS
+.TP
+.B \-\-check
+Say what a login would do. Starts nothing.
+.TP
+.B \-\-print
+Print the script a login would run.
+.TP
+.B \-\-notify
+Send the notification about being out of step, if it is due. A login does
+this by itself.
+.SH ENVIRONMENT
+.TP
+.B COSMIC_HDR_STOCK_START
+The distribution's
+.B start\-cosmic
+script. Default
+.IR /usr/bin/start\-cosmic .
+Set for testing.
+.TP
+.B COSMIC_HDR_STOCK_COMP
+The distribution's
+.B cosmic\-comp
+program, which is only asked for its version. Default is
+.B cosmic\-comp
+in the directory of the
+.B start\-cosmic
+script. Set for testing.
+.SH FILES
+.TP
+.I ~/.local/state/cosmic\-hdr/out\-of\-step
+Which pair of releases the notification was last sent for, so that it comes
+once per update of COSMIC and not at every login.
+.SH SEE ALSO
+.BR cosmic\-hdr (1)

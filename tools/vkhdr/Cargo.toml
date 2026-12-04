@@ -1,0 +1,17 @@
+[package]
+name = "vkhdr"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "vkhdr"
+path = "src/main.rs"
+
+[dependencies]
+ash = { version = "0.38", features = ["loaded"] }
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client"] }
+
+[workspace]

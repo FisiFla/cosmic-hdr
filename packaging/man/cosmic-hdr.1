@@ -1,0 +1,177 @@
+.\" SPDX-License-Identifier: GPL-3.0-only
+.TH COSMIC\-HDR 1 "" "COSMIC HDR" "User Commands"
+.SH NAME
+cosmic\-hdr \- switch HDR on and off per display in COSMIC (HDR)
+.SH SYNOPSIS
+.B cosmic\-hdr
+[\fIcommand\fR [\fIargs\fR ...]]
+.SH DESCRIPTION
+.B cosmic\-hdr
+switches HDR on and off for an output of the COSMIC (HDR) session. It also
+sets what HDR uses on an output: the luminance of SDR white, the peak
+luminance sent to the panel, the gamut stretch, an ICC profile, and whether
+HDR is forced on a display that does not announce it.
+.PP
+Without a command, it shows the settings and the connected outputs.
+.PP
+Settings are stored per display, under an id that the display gives itself
+(its EDID). They follow the display when it moves to another port. A
+connector name is used for a display that does not identify itself.
+.SH COMMANDS
+.TP
+.B status
+Same as no command.
+.TP
+.B on \fR[\fIOUTPUT\fR]
+Drive the output as HDR.
+.TP
+.B off \fR[\fIOUTPUT\fR]
+Back to SDR.
+.TP
+.B brightness \fINITS\fR \fR[\fIOUTPUT\fR]
+Set the luminance of SDR white (desktop brightness). NITS is 40 to 1000.
+.TP
+.B peak \fINITS\fR|\fBauto\fR \fR[\fIOUTPUT\fR]
+Set the brightest luminance sent to the panel. NITS is 100 to 10000. With
+.BR auto ,
+use what the display itself reports.
+.TP
+.B gamut \fIPERCENT\fR \fR[\fIOUTPUT\fR]
+Stretch SDR colours towards the panel's gamut. 0 is as intended, 100 is most
+vivid.
+.TP
+.B calibrate \fR[\fIOUTPUT\fR]
+Find the panel's peak by eye, with mpv. The output must be in HDR mode.
+The chosen value becomes the peak.
+.TP
+.B force on|off \fR[\fIOUTPUT\fR]
+Send HDR even though the display does not announce it, for example when it
+is behind a receiver.
+.TP
+.B profile \fIFILE\fR \fR[\fIOUTPUT\fR]
+Use the ICC profile
+.I FILE
+for the output. Only matrix display profiles are taken. A LUT profile is
+refused. A profile is used while the output is in SDR mode, not while HDR is
+on. See FILES for where the file is copied.
+.TP
+.B profile none \fR[\fIOUTPUT\fR]
+Stop using a profile.
+.TP
+.B report \fR[\fIFILE\fR]
+Write what the hardware and the compositor say into one file, for a bug
+report. The default file is
+.IR cosmic\-hdr\-report.txt .
+.TP
+.B run \fR[\fB\-\-print\fR] \fIPROGRAM\fR \fR[\fIARGUMENT\fR ...]
+Start a game or a player set up for HDR. While a display is in HDR mode,
+.I PROGRAM
+is started with
+.BR PROTON_ENABLE_WAYLAND=1 ,
+.B PROTON_ENABLE_HDR=1
+and
+.B DXVK_HDR=1
+in its environment, which is what a game needs to put out HDR through
+Proton. A variable that is set already is left as it is. In Steam, the
+launch options of a game are then
+.BR "cosmic\-hdr run %command%" .
+.IP
+Two programs are treated by name.
+.B gamescope
+gets
+.B DXVK_HDR=1
+and its option
+.B \-\-hdr\-enabled
+and not Proton's Wayland driver: the game inside talks to gamescope.
+.B mpv
+gets
+.B \-\-vo=gpu\-next
+unless the command line names a video output.
+.IP
+While no display is in HDR mode, or in another session,
+.I PROGRAM
+is started as it is and a line on standard error says why, so the command
+can stay in the launch options. With
+.BR \-\-print ,
+the command is shown with the variables in front and nothing is started.
+.TP
+.B help
+Show the usage text. The same as
+.B \-h
+and
+.BR \-\-help .
+.TP
+.B \-\-version
+Show the version. The same as
+.BR \-V .
+.SH OUTPUT
+.I OUTPUT
+is a connector name such as
+.IR HDMI\-A\-1 .
+It can be left out when exactly one output has settings already, or exactly
+one output is connected. A profile needs
+.I OUTPUT
+unless exactly one output is connected.
+.SH FILES
+.TP
+.I ~/.config/cosmic/com.system76.CosmicComp/v1/hdr_outputs
+The settings. This is the
+.B hdr_outputs
+key of the compositor's config.
+.TP
+.I ~/.local/state/cosmic/com.system76.CosmicComp/v1/hdr_state
+What the compositor made of the settings: its
+.B hdr_state
+state key.
+.TP
+.I ~/.local/share/cosmic\-hdr/profiles/
+Copies of the profiles in use. The
+.B icc_outputs
+key names the copy that is used.
+.SH ENVIRONMENT
+.TP
+.B HOME
+Used for the profile directory when
+.B XDG_DATA_HOME
+is not an absolute path. The report shows it as ~.
+.TP
+.B XDG_DATA_HOME
+Base directory of the profile copies: $XDG_DATA_HOME/cosmic\-hdr/profiles.
+Used when it is an absolute path.
+.TP
+.B PATH
+Searched for
+.B mpv
+by
+.BR calibrate .
+.TP
+.B PROTON_ENABLE_WAYLAND\fR, \fBPROTON_ENABLE_HDR\fR, \fBDXVK_HDR
+Set to 1 by
+.B run
+for the program it starts, each only when it is not set.
+.TP
+.B GAMESCOPE_WAYLAND_DISPLAY
+When set,
+.B run
+takes it that it is inside gamescope already and sets
+.B DXVK_HDR
+alone.
+.TP
+.B COSMIC_HDR_SOFTWARE_CURSOR=1
+Read by the compositor when the session starts, not by this command. Keeps
+the pointer of HDR outputs in the frame instead of on the cursor plane, for
+a pointer that looks wrong on an HDR display.
+.SH EXIT STATUS
+.TP
+.B 0
+Success, and for help and version.
+.TP
+.B 1
+Wrong arguments. The usage text is written to standard error. Also for any
+other error, which is written to standard error.
+.PP
+.B run
+ends with the exit status of the program it started. When the program
+cannot be started, the status is 127 if it was not found and 126 otherwise.
+.SH SEE ALSO
+.BR start\-cosmic\-hdr (1)

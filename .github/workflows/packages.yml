@@ -1,0 +1,170 @@
+# Builds the Arch, Debian and RPM packages in clean containers, and makes a
+# draft release of them.
+#
+# Runs when started by hand (Actions -> packages -> Run workflow) and for a
+# release tag v* (packaging/tag-release.sh); never for an ordinary push.
+#
+# A release is made as a draft: the tag starts the builds, the three
+# packages and a SHA256SUMS file are attached, and nobody else sees it until
+# it is published by hand (gh release edit TAG --draft=false) after a
+# package was tried. A broken package is a broken login for whoever
+# installs it.
+#
+# Started by hand, the packages are kept as artifacts of the run. With a
+# name in "draft", a draft release of that name is made as well (it has no
+# tag until it is published): a way to try the release step.
+#
+# The same builds run in the same container images on a developer's machine
+# with tools/distro/build.sh.
+name: packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: 'Also make a draft release with this name (empty: none)'
+        required: false
+        default: ''
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    # a hung build must not eat the account's minutes
+    timeout-minutes: 150
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The four commits
+        run: |
+          git config --system --add safe.directory '*'
+          git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          sh packaging/ci/commits.sh >> "$GITHUB_ENV"
+      - name: makepkg
+        run: |
+          # makepkg refuses to run as root
+          useradd -m build
+          echo 'build ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/build
+          install -d -o build /tmp/pkg
+          install -o build -m 644 packaging/arch/PKGBUILD packaging/arch/cosmic-hdr.install /tmp/pkg/
+          cd /tmp/pkg
+          sudo -u build --preserve-env=COSMIC_HDR_REPO,COSMIC_HDR_TOP,COSMIC_HDR_COMP,COSMIC_HDR_SMITHAY,COSMIC_HDR_SETTINGS \
+            makepkg --syncdeps --noconfirm
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arch
+          # not the package with the debug symbols
+          path: |
+            /tmp/pkg/*.pkg.tar.zst
+            !/tmp/pkg/*-debug-*.pkg.tar.zst
+          if-no-files-found: error
+
+  # Pop!_OS has no container image: Ubuntu 24.04 with Pop's repository on top
+  # (tools/distro/pop-repo.sh), which brings the Rust that COSMIC 1.12 needs.
+  debian:
+    runs-on: ubuntu-latest
+    # a hung build must not eat the account's minutes
+    timeout-minutes: 150
+    container: ubuntu:24.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Pop!_OS's packages
+        run: |
+          sh tools/distro/pop-repo.sh
+          apt-get install -y --no-install-recommends build-essential devscripts equivs
+      - name: The four commits
+        run: |
+          git config --system --add safe.directory '*'
+          git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          sh packaging/ci/commits.sh >> "$GITHUB_ENV"
+      - name: dpkg-buildpackage
+        run: |
+          sh packaging/make-source.sh "$COSMIC_HDR_VERSION" /tmp/src \
+            "$COSMIC_HDR_TOP" "$COSMIC_HDR_COMP" "$COSMIC_HDR_SMITHAY" "$COSMIC_HDR_SETTINGS"
+          cd /tmp/src
+          tar -xf "cosmic-hdr-$COSMIC_HDR_VERSION.tar.gz"
+          cd "cosmic-hdr-$COSMIC_HDR_VERSION"
+          mk-build-deps -i -r -t 'apt-get -y --no-install-recommends' debian/control
+          dpkg-buildpackage -b -us -uc
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debian
+          path: /tmp/src/*.deb
+          if-no-files-found: error
+
+  fedora:
+    runs-on: ubuntu-latest
+    # a hung build must not eat the account's minutes
+    timeout-minutes: 150
+    container: fedora:latest
+    steps:
+      - run: dnf install -y git rpm-build 'dnf-command(builddep)'
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: The four commits
+        run: |
+          git config --system --add safe.directory '*'
+          git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          sh packaging/ci/commits.sh >> "$GITHUB_ENV"
+      - name: rpmbuild
+        run: |
+          dnf builddep -y packaging/rpm/cosmic-hdr.spec
+          mkdir -p "$HOME/rpmbuild/SOURCES"
+          sh packaging/make-source.sh "$COSMIC_HDR_VERSION" "$HOME/rpmbuild/SOURCES" \
+            "$COSMIC_HDR_TOP" "$COSMIC_HDR_COMP" "$COSMIC_HDR_SMITHAY" "$COSMIC_HDR_SETTINGS"
+          rpmbuild -bb packaging/rpm/cosmic-hdr.spec
+          mkdir /tmp/rpms && cp "$HOME"/rpmbuild/RPMS/*/*.rpm /tmp/rpms/
+          rm -f /tmp/rpms/*-debuginfo-* /tmp/rpms/*-debugsource-*
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fedora
+          path: /tmp/rpms/*.rpm
+          if-no-files-found: error
+
+  release:
+    needs: [arch, debian, fedora]
+    timeout-minutes: 10
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.draft != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          version=$(sed -n 's/^pkgver=//p' packaging/arch/PKGBUILD)
+          if [ -n "$DRAFT" ]; then
+            name=$DRAFT
+          else
+            name=$GITHUB_REF_NAME
+            [ "$name" = "v$version" ] || { echo "the tag is $name, the PKGBUILD says $version"; exit 1; }
+          fi
+          case $name in
+            *[!A-Za-z0-9._+-]* | -* | '') echo "unusable release name: $name"; exit 1 ;;
+          esac
+          (cd packages && ls -l && sha256sum -- * > SHA256SUMS)
+          sh packaging/release-notes.sh "$version" > notes.md
+          gh release create "$name" --draft --target "$GITHUB_SHA" \
+            --title "COSMIC HDR $version" --notes-file notes.md packages/*

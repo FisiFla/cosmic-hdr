@@ -1,0 +1,214 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-only
+#
+# Starts COSMIC with the HDR build of its compositor.
+#
+# The session is started by the distribution's own start-cosmic, read anew at
+# every login, with one change: cosmic-session is told which compositor to
+# run. When start-cosmic does not look the way this expects (after an update
+# of COSMIC, say), stock COSMIC is started instead and the journal says why,
+# so an update can never leave this login entry unusable.
+#
+#
+# The HDR compositor is made from one release of COSMIC, and the rest of the
+# session (panel, applets, settings) is the distribution's. When the
+# distribution moves to another release the two are out of step: the session
+# still starts with the HDR compositor, and the user is told once, with a
+# notification, that it may misbehave until this package catches up.
+#
+#   start-cosmic-hdr --check    say what a login would do; starts nothing
+#   start-cosmic-hdr --print    print the script a login would run
+#   start-cosmic-hdr --notify   send that notification if it is due (a login
+#                               does this by itself)
+
+# Directory with the HDR build's cosmic-comp (and cosmic-settings); set when
+# this file is installed.
+LIBDIR=@LIBDIR@
+STOCK=${COSMIC_HDR_STOCK_START:-/usr/bin/start-cosmic}
+COMP=$LIBDIR/cosmic-comp
+# The COSMIC release the HDR build was made from, and the commit of
+# cosmic-comp that release is (packaging/upstream); set when this file is
+# installed.
+BASE=@BASE@
+BASE_COMMIT=@BASE_COMMIT@
+# The distribution's compositor: only asked for its version.
+STOCK_COMP=${COSMIC_HDR_STOCK_COMP:-$(dirname "$STOCK")/cosmic-comp}
+
+note() {
+    echo "start-cosmic-hdr: $*" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t start-cosmic-hdr -p user.warning -- "$*" || true
+    fi
+}
+
+# $script: start-cosmic with every `exec ... cosmic-session` line given the
+# compositor as argument. $why: the reason there is no such script.
+script=
+why=
+case $COMP in
+    *[!A-Za-z0-9/._+-]*) why="unusable install path $COMP" ;;
+esac
+if [ -z "$why" ] && [ ! -x "$COMP" ]; then
+    why="$COMP is missing"
+fi
+# Being there is not enough: after an update of a library it is linked against it
+# would not start, and cosmic-session has nothing else to run. This starts
+# no compositor.
+if [ -z "$why" ] && ! "$COMP" --version >/dev/null 2>&1; then
+    why="$COMP does not run ($COMP --version says why)"
+fi
+if [ -z "$why" ] && [ ! -r "$STOCK" ]; then
+    why="$STOCK is missing"
+fi
+if [ -z "$why" ]; then
+    case $(head -n 1 "$STOCK") in
+        '#!/bin/sh' | '#!/usr/bin/sh') ;;
+        *) why="$STOCK is not a /bin/sh script" ;;
+    esac
+fi
+if [ -z "$why" ]; then
+    script=$(sed -e "/^[[:space:]]*exec .*cosmic-session\$/ s#\$# $COMP#" "$STOCK")
+    # Every line that starts cosmic-session must have got the argument, and
+    # the script must still skip its login-shell step when told to.
+    starts=$(grep -v '^[[:space:]]*#' "$STOCK" |
+        grep -cE '(^|[[:space:]/])cosmic-session([[:space:]]|$)')
+    changed=$(printf '%s\n' "$script" | grep -c "^[[:space:]]*exec .*cosmic-session $COMP\$")
+    if [ "$starts" -eq 0 ] || [ "$starts" -ne "$changed" ]; then
+        why="$STOCK starts cosmic-session in a way this does not know ($changed of $starts lines)"
+    elif ! grep -q '"\${1}" != "--in-login-shell"' "$STOCK"; then
+        why="$STOCK no longer takes --in-login-shell"
+    elif ! printf '%s\n' "$script" | sh -n 2>/dev/null; then
+        why="the script made from $STOCK does not parse"
+    fi
+fi
+
+# $step: whether stock COSMIC is the release the HDR build was made from:
+# same, differs, or unknown. cosmic-comp names the commit it was built from
+# (`cosmic-comp --version`); Arch and Fedora build the release's own commit,
+# so the commit is compared and not a package version, which every
+# distribution writes its own way. (Pop!_OS builds the release's commit and
+# commits between releases: there this says "differs" after such an update,
+# and it is true.)
+step=unknown
+stock_commit=
+if [ -x "$STOCK_COMP" ]; then
+    stock_commit=$("$STOCK_COMP" --version 2>/dev/null |
+        sed -n 's/.*git commit \([0-9a-f]\{40\}\).*/\1/p' | head -n 1)
+fi
+case $stock_commit in
+    '') ;;
+    "$BASE_COMMIT") step=same ;;
+    *) step=differs ;;
+esac
+
+# What the package manager calls the installed cosmic-comp, for a message.
+stock_package() {
+    if command -v pacman >/dev/null 2>&1; then
+        pacman -Q cosmic-comp 2>/dev/null | sed 's/^[^ ]* //'
+    fi
+    if command -v rpm >/dev/null 2>&1; then
+        rpm -q --qf '%{VERSION}-%{RELEASE}\n' cosmic-comp 2>/dev/null | grep -v ' '
+    fi
+    if command -v dpkg-query >/dev/null 2>&1; then
+        dpkg-query -W -f '${Version}\n' cosmic-comp 2>/dev/null
+    fi
+}
+
+# One sentence about $step for a person; nothing when there is nothing to say.
+step_text() {
+    case $step in
+        same) ;;
+        differs)
+            package=$(stock_package | head -n 1)
+            echo "COSMIC on this system${package:+ (cosmic-comp $package)} is not the release the HDR build was made from ($BASE)."
+            ;;
+        unknown)
+            echo "$STOCK_COMP does not say which COSMIC release it is: cannot tell whether the HDR build matches it."
+            ;;
+    esac
+}
+ADVICE="The HDR session can misbehave until cosmic-hdr is updated to match. The login entry \"COSMIC\" without HDR is not affected."
+
+# notify SUMMARY BODY: a desktop notification. Fails while nothing shows them.
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a 'COSMIC HDR' -i dialog-warning "$1" "$2"
+    elif command -v busctl >/dev/null 2>&1; then
+        # --: the last argument is -1, which busctl would read as an option
+        busctl --user call -- org.freedesktop.Notifications /org/freedesktop/Notifications \
+            org.freedesktop.Notifications Notify 'susssasa{sv}i' \
+            'COSMIC HDR' 0 dialog-warning "$1" "$2" 0 0 -1 >/dev/null
+    else
+        return 1
+    fi
+}
+
+case $1 in
+    --check)
+        if [ -n "$why" ]; then
+            echo "stock COSMIC would start: $why"
+            exit 1
+        fi
+        echo "COSMIC would start with $COMP (through $STOCK)"
+        case $step in
+            same) echo "stock COSMIC is the release the HDR build was made from ($BASE)" ;;
+            differs) echo "$(step_text) $ADVICE" ;;
+            unknown) step_text ;;
+        esac
+        exit 0
+        ;;
+    --notify)
+        # Once for each pair of releases, not at every login: what was told
+        # is kept, and forgotten when the two match again.
+        told=${XDG_STATE_HOME:-$HOME/.local/state}/cosmic-hdr/out-of-step
+        if [ "$step" != differs ]; then
+            rm -f "$told"
+            exit 0
+        fi
+        pair="$stock_commit $BASE_COMMIT"
+        [ "$(cat "$told" 2>/dev/null)" != "$pair" ] || exit 0
+        # What shows notifications starts some time after the session does.
+        tries=0
+        until notify "COSMIC HDR is out of step with COSMIC" "$(step_text) $ADVICE" 2>/dev/null; do
+            tries=$((tries + 1))
+            [ "$tries" -lt "${COSMIC_HDR_NOTIFY_TRIES:-24}" ] || exit 1
+            sleep 5
+        done
+        mkdir -p "$(dirname "$told")" && printf '%s\n' "$pair" > "$told"
+        exit 0
+        ;;
+    --print)
+        [ -z "$why" ] || { echo "start-cosmic-hdr: $why" >&2; exit 1; }
+        printf '%s\n' "$script"
+        exit 0
+        ;;
+esac
+
+if [ -n "$why" ]; then
+    if [ -x "$STOCK" ]; then
+        note "$why; starting stock COSMIC instead"
+        exec "$STOCK" "$@"
+    fi
+    note "$why; nothing to start"
+    exit 1
+fi
+
+# The same step start-cosmic takes: get the environment of a login shell.
+# Done here because the script below is not a file that could be run again.
+if [ -n "$SHELL" ] && [ "$1" != "--in-login-shell" ]; then
+    exec "$SHELL" -l -c "$0 --in-login-shell"
+fi
+
+if [ "$step" = differs ]; then
+    note "$(step_text) $ADVICE"
+    # Told on the desktop too, once the session is up. Twice into the
+    # background, so that the session does not get a child it never asked for.
+    ("$0" --notify >/dev/null 2>&1 &)
+fi
+
+# COSMIC starts its programs by name: this makes it find the settings app
+# with the HDR controls.
+PATH=$LIBDIR:$PATH
+export PATH
+
+exec /bin/sh -c "$script" "$0" --in-login-shell

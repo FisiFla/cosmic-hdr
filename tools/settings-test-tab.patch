@@ -1,0 +1,12 @@
+--- a/cosmic-settings/src/pages/display/mod.rs
++++ b/cosmic-settings/src/pages/display/mod.rs
+@@ -770,6 +770,9 @@
+             if text == active_display_name {
+                 active_tab_pos = pos as u16;
+             }
++            if std::env::var("M6_TEST_DISPLAY").is_ok_and(|want| want == output.name) {
++                active_tab_pos = pos as u16;
++            }
+ 
+             self.display_tabs.insert().text(text).data::<OutputKey>(id);
+         }
