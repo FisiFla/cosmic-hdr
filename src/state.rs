@@ -10,7 +10,9 @@ use crate::{
     config::{CompOutputConfig, Config, ScreenFilter},
     dbus::DBusState,
     input::{PointerFocusState, gestures::GestureState},
-    shell::{CosmicSurface, SeatExt, Shell, grabs::SeatMoveGrabState},
+    shell::{
+        CosmicSurface, SeatExt, Shell, focus::target::KeyboardFocusTarget, grabs::SeatMoveGrabState,
+    },
     utils::prelude::OutputExt,
     wayland::{
         handlers::{data_device::get_dnd_icon, image_copy_capture::SessionHolder},
@@ -35,7 +37,10 @@ use crate::{
 };
 use anyhow::Context;
 use calloop::RegistrationToken;
-use cosmic_comp_config::output::comp::{OutputConfig, OutputState};
+use cosmic_comp_config::{
+    DecorationPreference,
+    output::comp::{OutputConfig, OutputState},
+};
 use cosmic_config::ConfigSet;
 use i18n_embed::{
     DesktopLanguageRequester,
@@ -276,6 +281,9 @@ pub struct Common {
         std::collections::HashSet<u32>,
     >,
 
+    /// Allow/deny bookkeeping for libei connections coming from Xwayland
+    pub xwayland_ei: crate::xwayland_ei::XwaylandEiAccess,
+
     pub kiosk_child: Option<Child>,
     pub theme: cosmic::Theme,
 
@@ -328,6 +336,7 @@ pub struct Common {
     pub xwayland_state: Option<XWaylandState>,
     pub xwayland_shell_state: XWaylandShellState,
     pub pointer_focus_state: Option<PointerFocusState>,
+    pub pending_click_focus: Option<KeyboardFocusTarget>,
     pub session_lock_layer_state: SessionLockLayerState,
 
     #[cfg(feature = "logind")]
@@ -612,8 +621,11 @@ impl LockedBackend<'_> {
 
             match final_config.enabled {
                 OutputState::Enabled => {
-                    shell_ref.workspaces.add_output(output, workspace_state);
-                    shell_ref.add_output_zoom_state(output, loop_handle);
+                    let shell = &mut *shell_ref;
+                    shell
+                        .workspaces
+                        .add_output(output, shell.seats.iter(), workspace_state);
+                    shell.add_output_zoom_state(output, loop_handle);
                 }
                 _ => {
                     let shell = &mut *shell_ref;
@@ -751,7 +763,10 @@ impl State {
         let seat_state = SeatState::<Self>::new();
         let viewporter_state = ViewporterState::new::<Self>(dh);
         let wl_drm_state = None;
-        let kde_decoration_state = KdeDecorationState::new::<Self>(dh, Mode::Client);
+        let kde_decoration_state = KdeDecorationState::new::<Self>(
+            dh,
+            Mode::from_preference(config.cosmic_conf.decoration_preference),
+        );
         let xdg_decoration_state = XdgDecorationState::new::<Self>(dh);
         let session_lock_manager_state =
             SessionLockManagerState::new::<Self, _>(dh, client_not_sandboxed);
@@ -844,6 +859,7 @@ impl State {
                 ei_seats: std::collections::HashMap::new(),
                 ei_keyboard_source: std::collections::HashMap::new(),
                 ei_pointer_buttons: std::collections::HashMap::new(),
+                xwayland_ei: Default::default(),
 
                 kiosk_child: None,
                 theme: cosmic::theme::system_preference(),
@@ -892,6 +908,7 @@ impl State {
                 xwayland_state: None,
                 xwayland_shell_state,
                 pointer_focus_state: None,
+                pending_click_focus: None,
                 dbus_state,
                 keyboard_layout_state,
                 session_lock_layer_state,
@@ -1009,6 +1026,19 @@ impl State {
                 }
                 // drop _fd
             }
+        }
+    }
+}
+
+trait FromDecorationPreference {
+    fn from_preference(preference: DecorationPreference) -> Self;
+}
+
+impl FromDecorationPreference for Mode {
+    fn from_preference(preference: DecorationPreference) -> Self {
+        match preference {
+            DecorationPreference::ClientSide => Mode::Client,
+            DecorationPreference::ServerSide => Mode::Server,
         }
     }
 }

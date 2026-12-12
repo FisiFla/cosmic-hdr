@@ -115,6 +115,8 @@ pub struct CosmicStackInternal {
     // Index of active window
     active: usize,
     activated: bool,
+    /// Activation state as of the client's last commit (a change triggers a header redraw)
+    committed_activated: bool,
     group_focused: bool,
     previous_index: Option<(Serial, usize)>,
     scroll_to_focus: bool,
@@ -212,6 +214,7 @@ impl CosmicStack {
                 tiled: false,
                 theme: theme.clone(),
                 appearance_conf: appearance,
+                committed_activated: false,
             },
             (width, TAB_HEIGHT),
             handle,
@@ -237,10 +240,10 @@ impl CosmicStack {
                 p.previous_index = last_mod_serial.map(|s| (s, p.active));
             }
 
-            if let Some(geo) = &mut p.geometry {
-                geo.loc.y += TAB_HEIGHT;
-                geo.size.h -= TAB_HEIGHT;
-                window.set_geometry(*geo, TAB_HEIGHT as u32);
+            if let Some(mut window_geo) = p.geometry {
+                window_geo.loc.y += TAB_HEIGHT;
+                window_geo.size.h -= TAB_HEIGHT;
+                window.set_geometry(window_geo, TAB_HEIGHT as u32);
             }
             window.send_configure();
             if let Some(idx) = idx {
@@ -591,6 +594,12 @@ impl CosmicStack {
             if self.active() == surface {
                 self.0
                     .resize(Size::from((surface.geometry().size.w, TAB_HEIGHT)));
+                let activated = surface.is_activated(false);
+                if self.0.with_program(|p| {
+                    mem::replace(&mut p.committed_activated, activated) != activated
+                }) {
+                    self.0.force_update();
+                }
             }
         }
     }
@@ -905,13 +914,25 @@ impl CosmicStack {
                     ),
                 }
             })
-            .map(|size| size + (0, TAB_HEIGHT).into());
+            .map(|size| {
+                if size.h == 0 {
+                    size
+                } else {
+                    size + (0, TAB_HEIGHT).into()
+                }
+            });
         // The problem is, with accumulated sizes, the minimum size could be larger than our maximum...
         let min_size = self.min_size();
         match (theoretical_max, min_size) {
             (None, _) => None,
             (Some(max), None) => Some(max),
-            (Some(max), Some(min)) => Some((max.w.max(min.w), max.h.max(min.h)).into()),
+            (Some(max), Some(min)) => Some(
+                (
+                    if max.w == 0 { 0 } else { max.w.max(min.w) },
+                    if max.h == 0 { 0 } else { max.h.max(min.h) },
+                )
+                    .into(),
+            ),
         }
     }
 
@@ -1392,7 +1413,7 @@ impl SpaceElement for CosmicStack {
             .with_program(|p| SpaceElement::z_index(&p.windows[p.active]))
     }
     fn refresh(&self) {
-        self.0.with_program(|p| {
+        let new_width = self.0.with_program(|p| {
             // don't let the stack become empty
             let old_active = p.active;
             let active = p.windows[old_active].clone();
@@ -1402,12 +1423,6 @@ impl SpaceElement for CosmicStack {
             }
 
             p.active = p.active.min(p.windows.len() - 1);
-
-            if old_active != p.active {
-                self.0
-                    .resize(Size::from((self.active().geometry().size.w, TAB_HEIGHT)));
-                self.0.force_redraw();
-            }
 
             p.windows.iter().enumerate().for_each(|(i, w)| {
                 if i == p.active {
@@ -1419,7 +1434,13 @@ impl SpaceElement for CosmicStack {
 
                 SpaceElement::refresh(w)
             });
+
+            (old_active != p.active).then(|| p.windows[p.active].geometry().size.w)
         });
+        if let Some(width) = new_width {
+            self.0.resize(Size::from((width, TAB_HEIGHT)));
+            self.0.force_redraw();
+        }
         SpaceElement::refresh(&self.0);
     }
 }

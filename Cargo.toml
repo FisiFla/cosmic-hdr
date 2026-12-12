@@ -45,8 +45,8 @@ iced_graphics = { git = "https://github.com/pop-os/libcosmic/", features = [
 ] }
 indexmap = "2.13"
 keyframe = "1.1.1"
-libc = "0.2"
 libcosmic = { git = "https://github.com/pop-os/libcosmic", default-features = false }
+libseat = { version = "0.2.3", features = ["custom_logger"] }
 libsystemd = { version = "0.7", optional = true }
 log-panics = { version = "2", features = ["with-backtrace"] }
 ordered-float = "5.1"
@@ -80,7 +80,8 @@ xdg-user = "0.2.1"
 xkbcommon = "0.9"
 zbus = "6.2.1"
 profiling = { version = "1.0" }
-rustix = { version = "1.1.4", features = ["process"] }
+libc = "0.2"
+rustix = { version = "1.1.4", features = ["fs", "net", "process"] }
 rand = "0.10"
 # CLI arguments
 clap_lex = "1.0"
