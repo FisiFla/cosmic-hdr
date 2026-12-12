@@ -1389,143 +1389,6 @@ impl From<Transform> for DrmRotation {
     }
 }
 
-#[cfg(test)]
-mod test {
-    use crate::{
-        backend::drm::surface::atomic::to_fixed,
-        utils::{Physical, Rectangle},
-    };
-
-    use super::AtomicDrmSurface;
-
-    fn is_send<S: Send>() {}
-
-    #[test]
-    fn surface_is_send() {
-        is_send::<AtomicDrmSurface>();
-    }
-
-    #[test]
-    fn hdr_metadata_only_change() {
-        use super::{ColorRaw, State};
-        use crate::backend::drm::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
-        use drm::control::property;
-        use std::collections::HashSet;
-
-        let hdr = |peak: u16| ColorState {
-            colorspace: ConnectorColorspace::Bt2020Rgb,
-            hdr_metadata: Some(HdrStaticMetadata {
-                eotf: HdrEotf::St2084Pq,
-                display_primaries: [(34000, 16000), (13250, 34500), (7500, 3000)],
-                white_point: (15635, 16450),
-                max_display_mastering_luminance: peak,
-                min_display_mastering_luminance: 0,
-                max_cll: peak,
-                max_fall: 0,
-            }),
-        };
-        let state = |color: Option<ColorState>, colorspace: u64, hdr_blob: u64| State {
-            active: true,
-            mode: unsafe { std::mem::zeroed() },
-            blob: property::Value::Unknown(0),
-            vrr: false,
-            connectors: HashSet::new(),
-            color,
-            color_raw: ColorRaw { colorspace, hdr_blob },
-        };
-
-        let current = state(Some(hdr(800)), 9, 40);
-        // another peak, HDR before and after
-        assert!(state(Some(hdr(700)), 9, 41).changes_hdr_metadata_only(&current));
-        // nothing changed
-        assert!(!state(Some(hdr(800)), 9, 40).changes_hdr_metadata_only(&current));
-        // HDR is switched off, or on
-        let sdr = state(Some(ColorState::default()), 0, 0);
-        assert!(!sdr.changes_hdr_metadata_only(&current));
-        assert!(!current.changes_hdr_metadata_only(&sdr));
-        // what the previous DRM master left is unknown
-        assert!(!state(Some(hdr(700)), 9, 41).changes_hdr_metadata_only(&state(None, 9, 40)));
-        // the colorspace changes as well
-        assert!(!state(Some(hdr(700)), 4, 41).changes_hdr_metadata_only(&current));
-        // something else changes with it
-        let mut vrr = state(Some(hdr(700)), 9, 41);
-        vrr.vrr = true;
-        assert!(!vrr.changes_hdr_metadata_only(&current));
-    }
-
-    #[test]
-    fn color_state_equality() {
-        use super::{ColorRaw, State};
-        use crate::backend::drm::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
-        use drm::control::property;
-        use std::collections::HashSet;
-
-        let state = |color: Option<ColorState>, color_raw: ColorRaw| State {
-            active: true,
-            mode: unsafe { std::mem::zeroed() },
-            blob: property::Value::Unknown(0),
-            vrr: false,
-            connectors: HashSet::new(),
-            color,
-            color_raw,
-        };
-        let metadata = HdrStaticMetadata {
-            eotf: HdrEotf::St2084Pq,
-            display_primaries: [(34000, 16000), (13250, 34500), (7500, 3000)],
-            white_point: (15635, 16450),
-            max_display_mastering_luminance: 1000,
-            min_display_mastering_luminance: 50,
-            max_cll: 1000,
-            max_fall: 400,
-        };
-        let hdr = ColorState {
-            colorspace: ConnectorColorspace::Bt2020Rgb,
-            hdr_metadata: Some(metadata),
-        };
-
-        let none = state(None, ColorRaw::default());
-        let default = state(Some(ColorState::default()), ColorRaw::default());
-        let hdr_state = state(Some(hdr), ColorRaw::default());
-
-        assert_ne!(none, default);
-        assert_ne!(default, hdr_state);
-        assert_eq!(
-            default,
-            state(
-                Some(ColorState::default()),
-                ColorRaw {
-                    colorspace: 3,
-                    hdr_blob: 7
-                }
-            )
-        );
-        assert_eq!(
-            hdr_state,
-            state(
-                Some(hdr),
-                ColorRaw {
-                    colorspace: 1,
-                    hdr_blob: 9
-                }
-            )
-        );
-    }
-
-    #[test]
-    fn test_fixed_point() {
-        let geometry: Rectangle<f64, Physical> = Rectangle::from_size((1920.0, 1080.0).into());
-        let fixed = to_fixed(geometry.size.w) as u64;
-        assert_eq!(125829120, fixed);
-    }
-
-    #[test]
-    fn test_fractional_fixed_point() {
-        let geometry: Rectangle<f64, Physical> = Rectangle::from_size((1920.1, 1080.0).into());
-        let fixed = to_fixed(geometry.size.w) as u64;
-        assert_eq!(125835674, fixed);
-    }
-}
-
 #[cfg(debug_assertions)]
 struct AtomicRequest<'a> {
     mapping: &'a PropMapping,
@@ -2099,5 +1962,142 @@ impl<'a> AtomicRequest<'a> {
         }
 
         Ok(req)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::{
+        backend::drm::surface::atomic::to_fixed,
+        utils::{Physical, Rectangle},
+    };
+
+    use super::AtomicDrmSurface;
+
+    fn is_send<S: Send>() {}
+
+    #[test]
+    fn surface_is_send() {
+        is_send::<AtomicDrmSurface>();
+    }
+
+    #[test]
+    fn hdr_metadata_only_change() {
+        use super::{ColorRaw, State};
+        use crate::backend::drm::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
+        use drm::control::property;
+        use std::collections::HashSet;
+
+        let hdr = |peak: u16| ColorState {
+            colorspace: ConnectorColorspace::Bt2020Rgb,
+            hdr_metadata: Some(HdrStaticMetadata {
+                eotf: HdrEotf::St2084Pq,
+                display_primaries: [(34000, 16000), (13250, 34500), (7500, 3000)],
+                white_point: (15635, 16450),
+                max_display_mastering_luminance: peak,
+                min_display_mastering_luminance: 0,
+                max_cll: peak,
+                max_fall: 0,
+            }),
+        };
+        let state = |color: Option<ColorState>, colorspace: u64, hdr_blob: u64| State {
+            active: true,
+            mode: unsafe { std::mem::zeroed() },
+            blob: property::Value::Unknown(0),
+            vrr: false,
+            connectors: HashSet::new(),
+            color,
+            color_raw: ColorRaw { colorspace, hdr_blob },
+        };
+
+        let current = state(Some(hdr(800)), 9, 40);
+        // another peak, HDR before and after
+        assert!(state(Some(hdr(700)), 9, 41).changes_hdr_metadata_only(&current));
+        // nothing changed
+        assert!(!state(Some(hdr(800)), 9, 40).changes_hdr_metadata_only(&current));
+        // HDR is switched off, or on
+        let sdr = state(Some(ColorState::default()), 0, 0);
+        assert!(!sdr.changes_hdr_metadata_only(&current));
+        assert!(!current.changes_hdr_metadata_only(&sdr));
+        // what the previous DRM master left is unknown
+        assert!(!state(Some(hdr(700)), 9, 41).changes_hdr_metadata_only(&state(None, 9, 40)));
+        // the colorspace changes as well
+        assert!(!state(Some(hdr(700)), 4, 41).changes_hdr_metadata_only(&current));
+        // something else changes with it
+        let mut vrr = state(Some(hdr(700)), 9, 41);
+        vrr.vrr = true;
+        assert!(!vrr.changes_hdr_metadata_only(&current));
+    }
+
+    #[test]
+    fn color_state_equality() {
+        use super::{ColorRaw, State};
+        use crate::backend::drm::{ColorState, ConnectorColorspace, HdrEotf, HdrStaticMetadata};
+        use drm::control::property;
+        use std::collections::HashSet;
+
+        let state = |color: Option<ColorState>, color_raw: ColorRaw| State {
+            active: true,
+            mode: unsafe { std::mem::zeroed() },
+            blob: property::Value::Unknown(0),
+            vrr: false,
+            connectors: HashSet::new(),
+            color,
+            color_raw,
+        };
+        let metadata = HdrStaticMetadata {
+            eotf: HdrEotf::St2084Pq,
+            display_primaries: [(34000, 16000), (13250, 34500), (7500, 3000)],
+            white_point: (15635, 16450),
+            max_display_mastering_luminance: 1000,
+            min_display_mastering_luminance: 50,
+            max_cll: 1000,
+            max_fall: 400,
+        };
+        let hdr = ColorState {
+            colorspace: ConnectorColorspace::Bt2020Rgb,
+            hdr_metadata: Some(metadata),
+        };
+
+        let none = state(None, ColorRaw::default());
+        let default = state(Some(ColorState::default()), ColorRaw::default());
+        let hdr_state = state(Some(hdr), ColorRaw::default());
+
+        assert_ne!(none, default);
+        assert_ne!(default, hdr_state);
+        assert_eq!(
+            default,
+            state(
+                Some(ColorState::default()),
+                ColorRaw {
+                    colorspace: 3,
+                    hdr_blob: 7
+                }
+            )
+        );
+        assert_eq!(
+            hdr_state,
+            state(
+                Some(hdr),
+                ColorRaw {
+                    colorspace: 1,
+                    hdr_blob: 9
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn test_fixed_point() {
+        let geometry: Rectangle<f64, Physical> = Rectangle::from_size((1920.0, 1080.0).into());
+        let fixed = to_fixed(geometry.size.w) as u64;
+        assert_eq!(125829120, fixed);
+    }
+
+    #[test]
+    fn test_fractional_fixed_point() {
+        let geometry: Rectangle<f64, Physical> = Rectangle::from_size((1920.1, 1080.0).into());
+        let fixed = to_fixed(geometry.size.w) as u64;
+        assert_eq!(125835674, fixed);
     }
 }
