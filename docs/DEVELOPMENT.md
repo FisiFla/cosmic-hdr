@@ -5,9 +5,9 @@
 | Tree | Based on | What it holds |
 |---|---|---|
 | this one | — | packaging, tools, documentation |
-| `cosmic-comp/` | `pop-os/cosmic-comp` `epoch-1.12.0` | the HDR work, and the `cosmic-hdr` command (`cosmic-comp/cosmic-hdr/`) |
-| `smithay/` | `Smithay/smithay` `8a27023` | colour state in atomic commits; matrix and range hints for the import of YCbCr dmabufs |
-| `cosmic-settings/` | `pop-os/cosmic-settings` `epoch-1.12.0` | the HDR controls on the Displays page |
+| `cosmic-comp/` | `pop-os/cosmic-comp` `master@5035d8a` | the HDR work, and the `cosmic-hdr` command (`cosmic-comp/cosmic-hdr/`) |
+| `smithay/` | `Smithay/smithay` `840be4e` | colour state in atomic commits; matrix and range hints for the import of YCbCr dmabufs |
+| `cosmic-settings/` | `pop-os/cosmic-settings` `master@8ae4259` | the HDR controls on the Displays page |
 
 Every build expects the three forks inside this tree, under those names:
 `cosmic-comp/Cargo.toml` patches smithay to `path = "../smithay"`.
@@ -203,7 +203,9 @@ that file together with the version.
 
 `packaging/try-rebase.sh` says whether the forks still apply to a newer
 upstream — the newest release tag without an argument, or a tag or branch
-you name (`master`) — and which files conflict if not. It merges in git's
+you name (`master`) — and which files conflict if not. If a target is an
+ancestor of the recorded base, the check reports that the base already
+includes it. It merges in git's
 object store only: no branch and no working tree changes. It does not
 build anything, so "applies" means that the text fits, not that it
 compiles. `.github/workflows/upstream.yml` runs it weekly.

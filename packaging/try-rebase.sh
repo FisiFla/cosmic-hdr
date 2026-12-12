@@ -72,12 +72,18 @@ try() {
     dir=$1 new=$2 name=$3
     base=$(field "$dir" 4)
     was=$(field "$dir" 5)
+    git -C "$ROOT/$dir" merge-base --is-ancestor "$base" HEAD 2>/dev/null ||
+        fail "$dir is not built on $base (packaging/upstream is out of date?)"
     if [ "$(git -C "$ROOT/$dir" rev-parse "$base^{commit}")" = "$new" ]; then
         echo "$dir: is on $name already"
         return 0
     fi
-    git -C "$ROOT/$dir" merge-base --is-ancestor "$base" HEAD 2>/dev/null ||
-        fail "$dir is not built on $base (packaging/upstream is out of date?)"
+    # A development base may already contain the latest release. Forcing
+    # that newer base on merge-tree would try to undo the upstream changes.
+    if git -C "$ROOT/$dir" merge-base --is-ancestor "$new" "$base"; then
+        echo "$dir: $was already includes $name"
+        return 0
+    fi
     count=$(git -C "$ROOT/$dir" rev-list --count "$base..$new")
     code=0
     git -C "$ROOT/$dir" merge-tree --write-tree --name-only --no-messages \

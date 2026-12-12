@@ -14,7 +14,9 @@ entry beside stock COSMIC.
 - Stock COSMIC is not touched. Pick **COSMIC (HDR)** at the login screen to
   use it and **COSMIC** to go back; both use the same settings and files.
 
-This is a fork, not a System76 project. It is based on COSMIC 1.12.0.
+This is an independent fork. The packaged release is based on COSMIC 1.12.0.
+The [development branches](docs/DEVELOPMENT.md#the-four-trees) include newer
+upstream changes.
 
 ## What it needs
 
