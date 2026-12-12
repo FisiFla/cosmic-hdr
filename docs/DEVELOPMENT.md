@@ -12,14 +12,20 @@
 Every build expects the three forks inside this tree, under those names:
 `cosmic-comp/Cargo.toml` patches smithay to `path = "../smithay"`.
 `packaging/fetch-sources.sh` checks them out; for now they are branches
-(`comp/hdr`, `smithay/hdr`, `settings/hdr`) and tags of this repository.
+(`comp/hdr`, `smithay/hdr`, `settings/hdr`) of this repository. Release tags
+are in the [public repository](https://github.com/FisiFla/cosmic-hdr).
 
 New code lives in files of its own wherever it can, with small hooks in the
 upstream files, so that a rebase onto the next COSMIC release stays cheap.
 
 ## Building
 
+From a fresh checkout, fetch the three development branches before building.
+For a release, follow the [tagged build instructions](../README.md#from-source-any-distribution).
+
 ```sh
+git fetch origin '+refs/heads/*/hdr:refs/remotes/origin/*/hdr'
+sh packaging/fetch-sources.sh origin/comp/hdr origin/smithay/hdr origin/settings/hdr
 (cd cosmic-comp && cargo build --release -p cosmic-comp -p cosmic-hdr)
 (cd cosmic-settings && cargo build --release -p cosmic-settings)
 (cd cosmic-settings && cargo build --release -p cosmic-hdr-applet)

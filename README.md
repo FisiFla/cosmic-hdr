@@ -30,14 +30,22 @@ This is a fork, not a System76 project. It is based on COSMIC 1.12.0.
 | Graphics | Status |
 |---|---|
 | NVIDIA (RTX 3090, driver 620.73, HDMI 2.1 to an LG C2, 4K 120 Hz) | used daily by the author |
-| AMD | written for it, never run on it |
-| Intel | written for it, never run on it |
+| AMD | HDR output untested |
+| Intel | [YCbCr import tested](docs/APPS.md), HDR output to a display untested |
 
-"Written for it" means: the code asks the driver what it offers instead of
-assuming NVIDIA. Nobody has looked at a panel behind one. A report from such
-a machine (see below) is the most useful thing you can send.
+The compositor queries each driver's capabilities. Reports from AMD or
+Intel systems with an HDR display are especially useful.
 
 ## Install
+
+To build the release from source, start with the tagged checkout below.
+The source archive on GitHub omits the Git refs used to fetch the three
+component trees.
+
+```sh
+git clone --branch v1.12.0+hdr1 https://github.com/FisiFla/cosmic-hdr.git
+cd cosmic-hdr
+```
 
 The [latest release](https://github.com/FisiFla/cosmic-hdr/releases/latest)
 has a package for each of these. Download the one for your distribution
@@ -190,11 +198,11 @@ cosmic-hdr brightness 200
 cosmic-hdr peak 800             or: cosmic-hdr peak auto
 cosmic-hdr gamut 30
 cosmic-hdr calibrate            find the panel's peak by eye
-cosmic-hdr force on [OUTPUT]    for a display that does HDR but does not say so
+cosmic-hdr force on|off [OUTPUT]   override or restore HDR detection
 cosmic-hdr profile FILE [OUTPUT]   an ICC profile for a display in SDR mode
 cosmic-hdr profile none [OUTPUT]
 cosmic-hdr run PROGRAM [ARGUMENT...]   start a game or a player set up for HDR
-cosmic-hdr report               everything a bug report needs, in one file
+cosmic-hdr report [FILE]        write a report (default cosmic-hdr-report.txt)
 cosmic-hdr help
 ```
 
