@@ -666,6 +666,7 @@ hdr = High dynamic range
     .icc-choose = Choose…
     .icc-remove = Remove
     .icc-dialog = Choose a color profile
+    .icc-display-changed = The display changed while you were choosing a color profile. Choose the file again for this display.
     .icc-filter = Color profiles
     .icc-failed = cosmic-hdr could not change the color profile. Run “cosmic-hdr” in a terminal for details.
     .icc-not-found = The cosmic-hdr command was not found, so the color profile cannot be changed.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use crate::hdr::{self, HdrOutputs, HdrState};
+use crate::hdr::{self, HdrOutputs, HdrState, Target};
 use crate::model::{self, Change, Screen};
 use crate::strings;
 use cosmic::app::{Core, Task};
@@ -35,16 +35,16 @@ pub struct App {
     /// The stored settings, or the error text of reading them.
     outputs: Result<HdrOutputs, String>,
     /// The SDR brightness being dragged, per connector; saved on release.
-    dragging: HashMap<String, u32>,
+    dragging: HashMap<Target, u32>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Message {
     /// Re-read the compositor state and the stored settings.
     Tick,
-    Toggle(String, bool),
-    SdrChanged(String, u32),
-    SdrReleased(String),
+    Toggle(Target, bool),
+    SdrChanged(Target, u32),
+    SdrReleased(Target),
     OpenSettings,
     PopupClosed(Id),
     Surface(cosmic::surface::Action<Message>),
@@ -54,6 +54,8 @@ impl App {
     /// Reads the compositor state and the stored settings.
     fn read(&mut self) {
         self.state = hdr::load_state();
+        self.dragging
+            .retain(|target, _| target.current(self.state.as_ref()).is_some());
         match hdr::load() {
             Ok(outputs) => self.outputs = Ok(outputs),
             Err(why) => {
@@ -79,19 +81,13 @@ impl App {
     }
 
     /// Saves one change, the way the Displays page saves its HDR settings.
-    fn save(&mut self, connector: &str, change: Change) -> Task<Message> {
-        match hdr::load() {
-            Ok(stored) => {
-                let new = model::with_change(&stored, self.state.as_ref(), connector, change);
-                match hdr::save(&new) {
-                    Ok(()) => self.outputs = Ok(new),
-                    Err(why) => {
-                        tracing::error!(why = why.to_string(), "failed to save HDR settings");
-                        self.read();
-                    }
-                }
+    fn save(&mut self, target: Target, change: Change) -> Task<Message> {
+        match hdr::save(model::edits(target, change)) {
+            Ok(stored) => self.outputs = Ok(stored),
+            Err(why) => {
+                tracing::error!(why = why.to_string(), "failed to save HDR settings");
+                self.read();
             }
-            Err(why) => self.outputs = Err(why.to_string()),
         }
 
         cosmic::task::future(async {
@@ -143,19 +139,19 @@ impl App {
 
     fn display_block(&self, row: model::Row, editable: bool) -> Element<'_, Message> {
         let space = theme::spacing();
-        let connector = row.connector;
+        let target = row.target;
 
         // Without readable settings there is no stored switch to show: what
         // the display is doing stands in for it.
         let on = if editable { row.enabled } else { row.active };
         let mut switch = toggler(on);
         if editable {
-            let name = connector.clone();
+            let name = target.clone();
             switch = switch.on_toggle(move |on| Message::Toggle(name.clone(), on));
         }
         let head = widget::Row::new()
             .align_y(cosmic::iced::Alignment::Center)
-            .push(widget::text::heading(connector.clone()).width(Length::Fill))
+            .push(widget::text::heading(target.connector.clone()).width(Length::Fill))
             .push(switch);
         let mut block = widget::Column::new().spacing(space.space_xs).push(head);
 
@@ -163,7 +159,7 @@ impl App {
             let min = *hdr::SDR_BRIGHTNESS_RANGE.start();
             let shown = self
                 .dragging
-                .get(&connector)
+                .get(&target)
                 .copied()
                 .unwrap_or(row.sdr_brightness_nits)
                 .clamp(min, row.sdr_brightness_max);
@@ -173,8 +169,8 @@ impl App {
                 .push(widget::text::body(strings::nits(shown)));
             block = block.push(readout);
             if editable {
-                let name = connector.clone();
-                let release = connector.clone();
+                let name = target.clone();
+                let release = target.clone();
                 block = block.push(
                     slider(min..=row.sdr_brightness_max, shown, move |nits| {
                         Message::SdrChanged(name.clone(), nits)
@@ -225,13 +221,13 @@ impl cosmic::Application for App {
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => self.read(),
-            Message::Toggle(connector, on) => return self.save(&connector, Change::Enabled(on)),
-            Message::SdrChanged(connector, nits) => {
-                self.dragging.insert(connector, nits);
+            Message::Toggle(target, on) => return self.save(target, Change::Enabled(on)),
+            Message::SdrChanged(target, nits) => {
+                self.dragging.insert(target, nits);
             }
-            Message::SdrReleased(connector) => {
-                if let Some(nits) = self.dragging.remove(&connector) {
-                    return self.save(&connector, Change::SdrBrightness(nits));
+            Message::SdrReleased(target) => {
+                if let Some(nits) = self.dragging.remove(&target) {
+                    return self.save(target, Change::SdrBrightness(nits));
                 }
             }
             Message::OpenSettings => return self.open_settings(),

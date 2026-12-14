@@ -3,7 +3,7 @@
 //! What the applet shows and what a change saves, as pure functions of the
 //! compositor's HDR state and the stored settings.
 
-use crate::hdr::{self, HdrOutput, HdrOutputs, HdrState, HdrStatus};
+use crate::hdr::{self, HdrOutputs, HdrState, HdrStatus, Target};
 
 /// What the popup shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub enum Screen {
 /// One HDR-capable display.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    pub connector: String,
+    pub target: Target,
     /// The stored HDR setting of the display.
     pub enabled: bool,
     /// The compositor is showing HDR frames on this display.
@@ -49,7 +49,7 @@ pub fn screen(state: Option<&HdrState>, outputs: &HdrOutputs) -> Screen {
             let config = hdr::lookup(outputs, Some(state), connector);
             let max = hdr::sdr_brightness_max(hdr::effective_peak(&config, Some(output)));
             Some(Row {
-                connector: connector.clone(),
+                target: Target::new(Some(state), connector)?,
                 enabled: config.enabled,
                 active: output.active,
                 refused,
@@ -62,7 +62,7 @@ pub fn screen(state: Option<&HdrState>, outputs: &HdrOutputs) -> Screen {
     if rows.is_empty() {
         return Screen::NoDisplay;
     }
-    rows.sort_by(|a, b| a.connector.cmp(&b.connector));
+    rows.sort_by(|a, b| a.target.connector.cmp(&b.target.connector));
     Screen::Displays(rows)
 }
 
@@ -73,31 +73,32 @@ pub enum Change {
     SdrBrightness(u32),
 }
 
-/// `stored` with `change` applied to display `connector`, saved the way the
-/// Displays page saves it: the entry lands under the key `hdr` gives it, and
-/// every other entry is kept. The other fields of the entry are kept too.
-pub fn with_change(
-    stored: &HdrOutputs,
-    state: Option<&HdrState>,
-    connector: &str,
-    change: Change,
-) -> HdrOutputs {
-    let mut entry: HdrOutput = hdr::lookup(stored, state, connector);
+/// Bind the changed field to the display the popup showed.
+pub fn edits(target: Target, change: Change) -> hdr::Edits {
+    let mut fields = hdr::Changes::default();
     match change {
-        Change::Enabled(on) => entry.enabled = on,
-        Change::SdrBrightness(nits) => entry.sdr_brightness_nits = nits,
+        Change::Enabled(on) => fields.enabled = Some(on),
+        Change::SdrBrightness(nits) => fields.brightness = Some(nits),
     }
-
-    let edited = HdrOutputs::from([(connector.to_string(), entry)]);
-    let mut result = stored.clone();
-    hdr::merge(&mut result, &edited, state, [connector]);
-    result
+    hdr::Edits::from([(target, fields)])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hdr::{HdrOutputState, HdrUnavailable};
+    use crate::hdr::{HdrOutput, HdrOutputState, HdrUnavailable};
+
+    fn with_change(
+        stored: &HdrOutputs,
+        state: &HdrState,
+        connector: &str,
+        change: Change,
+    ) -> HdrOutputs {
+        let target = Target::new(Some(state), connector).unwrap();
+        let mut result = stored.clone();
+        assert!(hdr::merge(&mut result, state, edits(target, change)));
+        result
+    }
 
     fn state(outputs: &[(&str, HdrOutputState)]) -> HdrState {
         HdrState {
@@ -160,7 +161,10 @@ mod tests {
             ("DP-9", HdrOutputState::default()),
         ]);
         let rows = rows(screen(Some(&state), &HdrOutputs::new()));
-        let names: Vec<&str> = rows.iter().map(|row| row.connector.as_str()).collect();
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| row.target.connector.as_str())
+            .collect();
         assert_eq!(names, ["DP-1", "HDMI-A-2"]);
         assert!(
             rows.iter()
@@ -229,7 +233,7 @@ mod tests {
         let state = state(&[("HDMI-A-1", capable(Some("GSM TV 1"), 1000))]);
         let result = with_change(
             &HdrOutputs::new(),
-            Some(&state),
+            &state,
             "HDMI-A-1",
             Change::Enabled(true),
         );
@@ -250,7 +254,7 @@ mod tests {
                 },
             ),
         ]);
-        let result = with_change(&stored, Some(&state), "HDMI-A-1", Change::Enabled(true));
+        let result = with_change(&stored, &state, "HDMI-A-1", Change::Enabled(true));
         assert_eq!(result.len(), 2);
         assert!(!result.contains_key("HDMI-A-1"));
         assert!(result["GSM TV 1"].enabled);
@@ -270,12 +274,7 @@ mod tests {
                 force: true,
             },
         )]);
-        let result = with_change(
-            &stored,
-            Some(&state),
-            "HDMI-A-1",
-            Change::SdrBrightness(250),
-        );
+        let result = with_change(&stored, &state, "HDMI-A-1", Change::SdrBrightness(250));
         assert_eq!(
             result["GSM TV 1"],
             HdrOutput {

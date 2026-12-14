@@ -187,13 +187,14 @@ pub fn status(state: Option<&HdrState>, output: &str) -> HdrStatus {
     }
 }
 
-/// The `hdr_outputs` key the settings of connector `connector` are stored
-/// under: its display's id when the state gives one, else the connector name.
-pub fn key_for(state: Option<&HdrState>, connector: &str) -> String {
-    state
-        .and_then(|state| state.outputs.get(connector))
-        .and_then(|output| output.id.clone())
-        .unwrap_or_else(|| connector.to_string())
+impl HdrOutputState {
+    /// Store the settings under the display id when it is known.
+    fn key_for<'a>(&'a self, connector: &'a str) -> &'a str {
+        self.id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or(connector)
+    }
 }
 
 /// The settings that apply to connector `connector`: the entry under the
@@ -256,29 +257,111 @@ pub fn load() -> Result<HdrOutputs, cosmic_config::Error> {
     }
 }
 
-/// Puts the settings of `connectors` as the page has them (`edited`) into
-/// `stored`, under the key each belongs under (the connector entry, if any,
-/// moves there). Every other entry of `stored` stays as it is: the file may
-/// have been changed by `cosmic-hdr` or the compositor since the page read it.
-pub fn merge<'a>(
-    stored: &mut HdrOutputs,
-    edited: &HdrOutputs,
-    state: Option<&HdrState>,
-    connectors: impl IntoIterator<Item = &'a str>,
-) {
-    for connector in connectors {
-        let key = key_for(state, connector);
-        let entry = lookup(edited, state, connector);
-        if key != connector {
-            stored.remove(connector);
-        }
-        stored.insert(key, entry);
+/// The display a user saw when a dialog or a slider interaction started.
+/// The connector can be reused by a different monitor before the edit ends.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Target {
+    pub connector: String,
+    pub key: String,
+}
+
+impl Target {
+    pub fn new(state: Option<&HdrState>, connector: &str) -> Option<Self> {
+        let output = state?.outputs.get(connector)?;
+        Some(Self {
+            connector: connector.to_owned(),
+            key: output.key_for(connector).to_owned(),
+        })
+    }
+
+    pub fn current<'a>(&self, state: Option<&'a HdrState>) -> Option<&'a HdrOutputState> {
+        let output = state?.outputs.get(&self.connector)?;
+        (output.key_for(&self.connector) == self.key).then_some(output)
+    }
+
+    /// Without a display id we cannot tell whether a hotplug reused this port.
+    pub fn still_selected(&self, current: Option<&Self>, list_changed: bool) -> bool {
+        current == Some(self) && (!list_changed || self.key != self.connector)
     }
 }
 
-/// Writes the settings for the compositor to pick up.
-pub fn save(outputs: &HdrOutputs) -> Result<(), cosmic_config::Error> {
-    cosmic_config::Config::new(CONFIG_ID, CONFIG_VERSION)?.set(CONFIG_KEY, outputs)
+/// Only the fields the user touched. Preview and save use the same bounds,
+/// with the latest settings at save time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Changes {
+    pub enabled: Option<bool>,
+    pub brightness: Option<u32>,
+    pub peak: Option<u32>,
+    pub gamut: Option<u32>,
+}
+
+pub type Edits = HashMap<Target, Changes>;
+
+impl Changes {
+    pub fn apply_to(self, entry: &mut HdrOutput, output: &HdrOutputState) {
+        if let Some(enabled) = self.enabled {
+            entry.enabled = enabled;
+        }
+        if let Some(peak) = self.peak {
+            entry.peak_nits = peak;
+            if peak != 0 {
+                entry.sdr_brightness_nits = entry.sdr_brightness_nits.min(sdr_brightness_max(peak));
+            }
+        }
+        if let Some(brightness) = self.brightness {
+            let max = sdr_brightness_max(effective_peak(entry, Some(output)));
+            entry.sdr_brightness_nits = brightness.min(max);
+        }
+        if let Some(gamut) = self.gamut {
+            entry.sdr_gamut_wideness = gamut;
+        }
+    }
+}
+
+/// Merge into the file as it is now, migrating legacy connector entries.
+/// Skip a target that disappeared or changed while an edit was pending.
+pub fn merge(stored: &mut HdrOutputs, state: &HdrState, edits: Edits) -> bool {
+    let mut changed = false;
+    for (target, changes) in edits {
+        let name = &target.connector;
+        let Some(output) = target.current(Some(state)).filter(|o| o.capable) else {
+            tracing::warn!(connector = name.as_str(), "HDR display changed before save");
+            continue;
+        };
+        let mut entry = lookup(stored, Some(state), name);
+        changes.apply_to(&mut entry, output);
+        if target.key != *name {
+            stored.remove(name);
+        }
+        stored.insert(target.key, entry);
+        changed = true;
+    }
+    changed
+}
+
+/// Use the same lock as cosmic-hdr around the whole read-modify-write.
+pub fn save(edits: Edits) -> Result<HdrOutputs, cosmic_config::Error> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = cosmic_config::get_config_dir()
+        .ok_or(cosmic_config::Error::NoConfigDirectory)?
+        .join("cosmic-hdr");
+    std::fs::create_dir_all(&dir)?;
+    let lock = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(dir.join("settings.lock"))?;
+    lock.try_lock().map_err(std::io::Error::from)?;
+
+    let mut stored = load()?;
+    if let Some(state) = load_state()
+        && merge(&mut stored, &state, edits)
+    {
+        cosmic_config::Config::new(CONFIG_ID, CONFIG_VERSION)?.set(CONFIG_KEY, &stored)?;
+    }
+    Ok(stored)
 }
 
 /// The stored ICC profiles. A missing or unreadable key is an empty map: the
@@ -411,10 +494,14 @@ mod tests {
             ..Default::default()
         };
 
-        // What the page read at first, then changed for HDMI-A-1.
-        let mut edited = HdrOutputs::new();
-        edited.insert("TV 1".to_string(), on);
-        edited.insert("DP-3".to_string(), HdrOutput::default());
+        let target = Target::new(Some(&state), "HDMI-A-1").unwrap();
+        let edits = Edits::from([(
+            target,
+            Changes {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )]);
 
         // The file meanwhile: DP-3 changed from a terminal, HDMI-A-1 still
         // under its connector name, a display the page never saw.
@@ -423,7 +510,7 @@ mod tests {
         stored.insert("DP-3".to_string(), dim);
         stored.insert("Other 2".to_string(), on);
 
-        merge(&mut stored, &edited, Some(&state), ["HDMI-A-1"]);
+        assert!(merge(&mut stored, &state, edits));
 
         assert_eq!(stored.len(), 3);
         assert_eq!(stored["TV 1"], on);
@@ -432,15 +519,106 @@ mod tests {
 
         // Nothing edited: nothing changes.
         let before = stored.clone();
-        merge(&mut stored, &edited, Some(&state), []);
+        assert!(!merge(&mut stored, &state, Edits::new()));
         assert_eq!(stored, before);
 
         // No id known: the entry stays under the connector name.
         let mut stored = HdrOutputs::new();
-        let mut edited = HdrOutputs::new();
-        edited.insert("DP-3".to_string(), dim);
-        merge(&mut stored, &edited, None, ["DP-3"]);
+        let state = state_with("DP-3", output_with_id(None));
+        let target = Target::new(Some(&state), "DP-3").unwrap();
+        let edits = Edits::from([(
+            target,
+            Changes {
+                brightness: Some(100),
+                ..Default::default()
+            },
+        )]);
+        assert!(merge(&mut stored, &state, edits));
         assert_eq!(stored["DP-3"], dim);
+    }
+
+    #[test]
+    fn gamut_drag_keeps_newer_toggle_peak_brightness_and_force() {
+        let state = state_with("DP-1", output_with_id(Some("Panel")));
+        let target = Target::new(Some(&state), "DP-1").unwrap();
+        let edits = Edits::from([(
+            target,
+            Changes {
+                gamut: Some(40),
+                ..Default::default()
+            },
+        )]);
+        let external = HdrOutput {
+            enabled: false,
+            peak_nits: 1000,
+            sdr_brightness_nits: 300,
+            force: true,
+            ..Default::default()
+        };
+        let mut stored = HdrOutputs::from([("Panel".to_owned(), external)]);
+        assert!(merge(&mut stored, &state, edits));
+        assert_eq!(
+            stored["Panel"],
+            HdrOutput {
+                sdr_gamut_wideness: 40,
+                ..external
+            }
+        );
+    }
+
+    #[test]
+    fn peak_and_brightness_changes_respect_the_latest_limit() {
+        let mut entry = HdrOutput {
+            sdr_brightness_nits: 350,
+            ..Default::default()
+        };
+        let output = output_with_id(None);
+        Changes {
+            peak: Some(200),
+            ..Default::default()
+        }
+        .apply_to(&mut entry, &output);
+        assert_eq!(entry.sdr_brightness_nits, 200);
+        Changes {
+            brightness: Some(300),
+            ..Default::default()
+        }
+        .apply_to(&mut entry, &output);
+        assert_eq!(entry.sdr_brightness_nits, 200);
+        Changes {
+            peak: Some(0),
+            ..Default::default()
+        }
+        .apply_to(&mut entry, &output);
+        assert_eq!(entry.sdr_brightness_nits, 200);
+    }
+
+    #[test]
+    fn pending_target_rejects_removal_port_reuse_and_missing_state() {
+        let mut state = state_with("DP-1", output_with_id(Some("Panel A")));
+        let target = Target::new(Some(&state), "DP-1").unwrap();
+        assert!(target.current(Some(&state)).is_some());
+        assert!(target.current(None).is_none());
+        state.outputs.remove("DP-1");
+        state
+            .outputs
+            .insert("DP-2".into(), output_with_id(Some("Panel B")));
+        assert!(target.current(Some(&state)).is_none());
+        state
+            .outputs
+            .insert("DP-1".into(), output_with_id(Some("Panel C")));
+        assert!(target.current(Some(&state)).is_none());
+
+        let mut stored = HdrOutputs::new();
+        let edits = Edits::from([(
+            target,
+            Changes {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )]);
+        assert!(!merge(&mut stored, &state, edits));
+        assert!(stored.is_empty());
     }
 
     #[test]
@@ -873,16 +1051,25 @@ mod tests {
 
     #[test]
     fn key_is_the_id_when_the_state_has_one() {
-        let state = state_with("HDMI-A-1", output_with_id(Some("GSM LG_TV_SSCR2 cad5f10d")));
-        assert_eq!(
-            key_for(Some(&state), "HDMI-A-1"),
-            "GSM LG_TV_SSCR2 cad5f10d"
-        );
-        // no id for that connector, or no state at all: the connector name
-        let no_id = state_with("HDMI-A-1", output_with_id(None));
-        assert_eq!(key_for(Some(&no_id), "HDMI-A-1"), "HDMI-A-1");
-        assert_eq!(key_for(Some(&state), "DP-3"), "DP-3");
-        assert_eq!(key_for(None, "HDMI-A-1"), "HDMI-A-1");
+        let output = output_with_id(Some("GSM LG_TV_SSCR2 cad5f10d"));
+        assert_eq!(output.key_for("HDMI-A-1"), "GSM LG_TV_SSCR2 cad5f10d");
+        assert_eq!(output_with_id(None).key_for("HDMI-A-1"), "HDMI-A-1");
+        assert_eq!(output_with_id(Some("")).key_for("HDMI-A-1"), "HDMI-A-1");
+        assert!(Target::new(None, "HDMI-A-1").is_none());
+        assert!(Target::new(Some(&HdrState::default()), "DP-3").is_none());
+    }
+
+    #[test]
+    fn chooser_requires_the_original_selection_and_rejects_anonymous_hotplug() {
+        let mut state = state_with("DP-1", output_with_id(Some("Panel")));
+        state.outputs.insert("DP-2".into(), output_with_id(None));
+        let panel = Target::new(Some(&state), "DP-1").unwrap();
+        let anonymous = Target::new(Some(&state), "DP-2").unwrap();
+        assert!(panel.still_selected(Some(&panel), true));
+        assert!(!panel.still_selected(Some(&anonymous), false));
+        assert!(!panel.still_selected(None, true));
+        assert!(anonymous.still_selected(Some(&anonymous), false));
+        assert!(!anonymous.still_selected(Some(&anonymous), true));
     }
 
     #[test]

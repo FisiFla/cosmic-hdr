@@ -22,7 +22,7 @@ use cosmic_settings_page::{self as page, Section, section};
 use futures::SinkExt;
 use indexmap::Equivalent;
 use slotmap::{Key, SecondaryMap, SlotMap};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
@@ -133,9 +133,9 @@ pub enum Message {
     /// Open the file dialog to choose the colour profile of the active display.
     #[cfg(feature = "xdg-portal")]
     IccChoose,
-    /// The file chosen in the dialog; `None` when it was cancelled.
+    /// The original display and the chosen file, if the dialog was accepted.
     #[cfg(feature = "xdg-portal")]
-    IccChosen(Option<PathBuf>),
+    IccChosen(hdr::Target, u64, Option<PathBuf>),
     /// Remove the colour profile of the active display.
     IccClear,
     /// Result of `cosmic-hdr profile` for the connector named.
@@ -171,6 +171,7 @@ pub struct Page {
     /// Set when the page is being refreshed
     refreshing_page: Arc<AtomicBool>,
     list: List,
+    list_revision: u64,
     display_tabs: segmented_button::SingleSelectModel,
     mirror_map: SecondaryMap<OutputKey, OutputKey>,
     mirror_menu: widget::dropdown::multi::Model<String, Mirroring>,
@@ -190,8 +191,8 @@ pub struct Page {
     show_display_options: bool,
     adjusted_scale: u32,
     hdr_outputs: hdr::HdrOutputs,
-    /// Connectors whose HDR settings were changed here and are not written yet.
-    hdr_edited: BTreeSet<String>,
+    /// Fields awaiting slider release, bound to the original display.
+    hdr_edited: hdr::Edits,
     /// The stored HDR settings could not be read: nothing is changed or written.
     hdr_unreadable: bool,
     /// The live HDR state reported by the compositor, if one is running.
@@ -209,12 +210,11 @@ pub struct Page {
     calibrate_error: Option<(String, String)>,
 }
 
-/// Where the calibration of a display's peak brightness stands. Both hold the
-/// connector name.
+/// Where the calibration of a display's peak brightness stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Calibration {
     /// The dialog with the instructions is open.
-    Asked(String),
+    Asked(hdr::Target, u64),
     /// `cosmic-hdr calibrate` is running.
     Running(String),
 }
@@ -224,6 +224,7 @@ impl Default for Page {
         Self {
             refreshing_page: Arc::new(AtomicBool::new(false)),
             list: List::default(),
+            list_revision: 0,
             display_tabs: segmented_button::SingleSelectModel::default(),
             mirror_map: SecondaryMap::new(),
             mirror_menu: widget::dropdown::multi::model(),
@@ -240,7 +241,7 @@ impl Default for Page {
             show_display_options: true,
             adjusted_scale: 0,
             hdr_outputs: hdr::HdrOutputs::new(),
-            hdr_edited: BTreeSet::new(),
+            hdr_edited: hdr::Edits::new(),
             hdr_unreadable: false,
             hdr_state: None,
             icc_profiles: hdr::IccOutputs::new(),
@@ -714,38 +715,34 @@ impl Page {
             }
 
             Message::Hdr(enabled) => {
-                if let Some(entry) = self.hdr_entry() {
-                    entry.enabled = enabled;
+                if let Some(edit) = self.hdr_edit() {
+                    edit.enabled = Some(enabled);
                     return self.save_hdr();
                 }
             }
 
             Message::HdrSdrBrightness(nits) => {
-                let max = self.hdr_sdr_brightness_max();
-                if let Some(entry) = self.hdr_entry() {
-                    entry.sdr_brightness_nits = nits.min(max);
+                if let Some(edit) = self.hdr_edit() {
+                    edit.brightness = Some(nits);
                 }
             }
 
             Message::HdrPeak(nits) => {
-                if let Some(entry) = self.hdr_entry() {
-                    entry.peak_nits = nits;
-                    // A lower peak also lowers the SDR brightness, which may not pass it.
-                    entry.sdr_brightness_nits =
-                        entry.sdr_brightness_nits.min(hdr::sdr_brightness_max(nits));
+                if let Some(edit) = self.hdr_edit() {
+                    edit.peak = Some(nits);
                 }
             }
 
             Message::HdrPeakAutomatic => {
-                if let Some(entry) = self.hdr_entry() {
-                    entry.peak_nits = 0;
+                if let Some(edit) = self.hdr_edit() {
+                    edit.peak = Some(0);
                     return self.save_hdr();
                 }
             }
 
             Message::HdrGamut(percent) => {
-                if let Some(entry) = self.hdr_entry() {
-                    entry.sdr_gamut_wideness = percent;
+                if let Some(edit) = self.hdr_edit() {
+                    edit.gamut = Some(percent);
                 }
             }
 
@@ -758,28 +755,35 @@ impl Page {
             }
 
             Message::HdrCalibrate => {
-                if let (None, Some(connector)) = (&self.calibration, self.active_connector()) {
+                if let (None, Some(target)) = (&self.calibration, self.active_hdr_target()) {
                     // The pattern is shown with mpv. Said here, before the
                     // dialog, and not as the command's failure after it.
                     if hdr::in_path("mpv") {
                         self.calibrate_error = None;
-                        self.calibration = Some(Calibration::Asked(connector));
+                        self.calibration = Some(Calibration::Asked(target, self.list_revision));
                     } else {
-                        self.calibrate_error = Some((connector, fl!("hdr", "calibrate-needs-mpv")));
+                        self.calibrate_error =
+                            Some((target.connector, fl!("hdr", "calibrate-needs-mpv")));
                     }
                 }
             }
 
             Message::HdrCalibrateCancel => {
-                if matches!(self.calibration, Some(Calibration::Asked(_))) {
+                if matches!(self.calibration, Some(Calibration::Asked(..))) {
                     self.calibration = None;
                 }
             }
 
             Message::HdrCalibrateStart => {
-                if let Some(Calibration::Asked(connector)) = self.calibration.take() {
-                    self.calibration = Some(Calibration::Running(connector.clone()));
-                    return calibrate_command(connector);
+                if let Some(Calibration::Asked(target, revision)) = self.calibration.take() {
+                    if !target.still_selected(
+                        self.active_hdr_target().as_ref(),
+                        revision != self.list_revision,
+                    ) {
+                        return Task::none();
+                    }
+                    self.calibration = Some(Calibration::Running(target.connector.clone()));
+                    return calibrate_command(target);
                 }
             }
 
@@ -802,8 +806,12 @@ impl Page {
 
             #[cfg(feature = "xdg-portal")]
             Message::IccChoose => {
+                let Some(target) = self.active_hdr_target() else {
+                    return Task::none();
+                };
+                let revision = self.list_revision;
                 self.icc_error = None;
-                return cosmic::task::future(async {
+                return cosmic::task::future(async move {
                     let description = fl!("hdr", "icc-filter");
                     let chosen = file_chooser::open::Dialog::new()
                         .title(fl!("hdr", "icc-dialog"))
@@ -826,22 +834,29 @@ impl Page {
                             None
                         }
                     };
-                    app::Message::from(Message::IccChosen(path))
+                    app::Message::from(Message::IccChosen(target, revision, path))
                 });
             }
 
             #[cfg(feature = "xdg-portal")]
-            Message::IccChosen(chosen) => {
-                if let (Some(path), Some(connector)) = (chosen, self.active_connector()) {
+            Message::IccChosen(target, revision, chosen) => {
+                if let Some(path) = chosen {
+                    self.hdr_state = hdr::load_state();
+                    let current = self.active_hdr_target();
+                    if !target.still_selected(current.as_ref(), revision != self.list_revision) {
+                        self.icc_error = current
+                            .map(|output| (output.connector, fl!("hdr", "icc-display-changed")));
+                        return Task::none();
+                    }
                     self.icc_error = None;
-                    return icc_command(connector, Some(path));
+                    return icc_command(target, Some(path));
                 }
             }
 
             Message::IccClear => {
-                if let Some(connector) = self.active_connector() {
+                if let Some(target) = self.active_hdr_target() {
                     self.icc_error = None;
-                    return icc_command(connector, None);
+                    return icc_command(target, None);
                 }
             }
 
@@ -868,6 +883,10 @@ impl Page {
                         self.update_displays(outputs);
                         // a display was plugged in or taken away
                         self.hdr_state = hdr::load_state();
+                        self.hdr_edited.retain(|target, _| {
+                            target.key != target.connector
+                                && target.current(self.hdr_state.as_ref()).is_some()
+                        });
                         self.reload_hdr();
                         self.icc_profiles = hdr::load_icc();
                     }
@@ -897,36 +916,31 @@ impl Page {
         )
     }
 
-    /// The HDR settings of the active display, inserted with defaults when missing.
-    /// `None` unless the compositor reports HDR as available on this display, so nothing
-    /// is written for displays where the controls are not shown.
-    /// Stored under the display's id when the state gives one (the connector
-    /// entry, if any, moves there). Also `None` while the stored settings
-    /// cannot be read.
-    fn hdr_entry(&mut self) -> Option<&mut hdr::HdrOutput> {
-        if self.hdr_unreadable {
+    fn hdr_edit(&mut self) -> Option<&mut hdr::Changes> {
+        let target = self.active_hdr_target()?;
+        if self.hdr_unreadable
+            || self.calibrating(&target.connector)
+            || !matches!(
+                hdr::status(self.hdr_state.as_ref(), &target.connector),
+                hdr::HdrStatus::Available { .. }
+            )
+        {
             return None;
         }
-        let name = self.list.outputs.get(self.active_display)?.name.clone();
-        // `cosmic-hdr calibrate` changes the stored peak while it runs, and
-        // what it measures depends on the rest.
-        if self.calibrating(&name) {
-            return None;
+        Some(self.hdr_edited.entry(target).or_default())
+    }
+
+    /// Preview pending edits without copying stale fields back on release.
+    fn displayed_hdr(&self, connector: &str) -> hdr::HdrOutput {
+        let state = self.hdr_state.as_ref();
+        let mut output = hdr::lookup(&self.hdr_outputs, state, connector);
+        if let Some(target) = hdr::Target::new(state, connector)
+            && let Some(changes) = self.hdr_edited.get(&target)
+            && let Some(current) = target.current(state)
+        {
+            changes.apply_to(&mut output, current);
         }
-        if !matches!(
-            hdr::status(self.hdr_state.as_ref(), &name),
-            hdr::HdrStatus::Available { .. }
-        ) {
-            return None;
-        }
-        let key = hdr::key_for(self.hdr_state.as_ref(), &name);
-        let current = hdr::lookup(&self.hdr_outputs, self.hdr_state.as_ref(), &name);
-        if key != name {
-            self.hdr_outputs.remove(&name);
-        }
-        self.hdr_outputs.insert(key.clone(), current);
-        self.hdr_edited.insert(name);
-        self.hdr_outputs.get_mut(&key)
+        output
     }
 
     /// Takes the stored HDR settings, which `cosmic-hdr` and the compositor
@@ -956,53 +970,22 @@ impl Page {
         self.hdr_unreadable = true;
     }
 
-    /// The upper bound of the SDR brightness slider for the active display.
-    fn hdr_sdr_brightness_max(&self) -> u32 {
-        let Some(output) = self.list.outputs.get(self.active_display) else {
-            return *hdr::SDR_BRIGHTNESS_RANGE.end();
-        };
-        let config = hdr::lookup(&self.hdr_outputs, self.hdr_state.as_ref(), &output.name);
-        let state = self
-            .hdr_state
-            .as_ref()
-            .and_then(|state| state.outputs.get(&output.name));
-        hdr::sdr_brightness_max(hdr::effective_peak(&config, state))
-    }
-
-    /// Writes the HDR settings changed here for the compositor: the stored
-    /// settings are read again and only the changed displays' entries are
-    /// replaced, so what `cosmic-hdr` or the compositor wrote meanwhile stays.
-    /// Stored settings that cannot be read are not written over. After a
-    /// failed write the page shows what is stored.
-    /// Re-reads the compositor's HDR state shortly after, so a refused switch shows up
-    /// without leaving the page.
+    /// Re-read settings after a failed write and refresh the compositor state
+    /// shortly after a save to pick up any refused switch.
     fn save_hdr(&mut self) -> Task<app::Message> {
-        let edited = std::mem::take(&mut self.hdr_edited);
-        if !edited.is_empty() {
-            match hdr::load() {
-                Ok(mut stored) => {
-                    hdr::merge(
-                        &mut stored,
-                        &self.hdr_outputs,
-                        self.hdr_state.as_ref(),
-                        edited.iter().map(String::as_str),
-                    );
-                    match hdr::save(&stored) {
-                        Ok(()) => self.hdr_outputs = stored,
-                        Err(why) => {
-                            tracing::error!(why = why.to_string(), "failed to save HDR settings");
-                            self.reload_hdr();
-                        }
-                    }
+        let edits = std::mem::take(&mut self.hdr_edited);
+        if !edits.is_empty() {
+            match hdr::save(edits) {
+                Ok(stored) => self.hdr_outputs = stored,
+                Err(why) => {
+                    tracing::error!(why = why.to_string(), "failed to save HDR settings");
+                    self.reload_hdr();
                 }
-                Err(why) => self.hdr_unreadable(&why),
             }
         }
-
         refresh_hdr_state_later()
     }
 
-    /// The name of the active display's connector, if there is one.
     /// Whether `cosmic-hdr calibrate` is running for `connector`.
     fn calibrating(&self, connector: &str) -> bool {
         matches!(&self.calibration, Some(Calibration::Running(name)) if name == connector)
@@ -1011,7 +994,7 @@ impl Page {
     /// The dialog that says what calibration shows and which keys it takes:
     /// once it has started, the pattern covers the display.
     fn calibrate_dialog(&self) -> Option<Element<'_, pages::Message>> {
-        let Some(Calibration::Asked(_)) = &self.calibration else {
+        let Some(Calibration::Asked(..)) = &self.calibration else {
             return None;
         };
         let element = widget::dialog()
@@ -1029,11 +1012,9 @@ impl Page {
         Some(element)
     }
 
-    fn active_connector(&self) -> Option<String> {
-        self.list
-            .outputs
-            .get(self.active_display)
-            .map(|output| output.name.clone())
+    fn active_hdr_target(&self) -> Option<hdr::Target> {
+        let output = self.list.outputs.get(self.active_display)?;
+        hdr::Target::new(self.hdr_state.as_ref(), &output.name)
     }
 
     // /// Displays the night light context drawer.
@@ -1043,6 +1024,7 @@ impl Page {
 
     /// Reloads the display list, and all information relevant to the active display.
     pub fn update_displays(&mut self, list: List) {
+        self.list_revision = self.list_revision.wrapping_add(1);
         let active_display_name = self
             .display_tabs
             .text_remove(self.display_tabs.active())
@@ -1713,11 +1695,7 @@ pub fn display_configuration() -> Section<crate::pages::Message> {
                     }
 
                     hdr::HdrStatus::Available { refused } => {
-                        let hdr_output = hdr::lookup(
-                            &page.hdr_outputs,
-                            page.hdr_state.as_ref(),
-                            &active_output.name,
-                        );
+                        let hdr_output = page.displayed_hdr(&active_output.name);
                         let state = page
                             .hdr_state
                             .as_ref()
@@ -2032,8 +2010,9 @@ fn refresh_hdr_state_later() -> Task<app::Message> {
 /// Runs `cosmic-hdr` with `args`, passed directly and not through a shell.
 /// On failure gives what it wrote to stderr (nothing, at times), or `None`
 /// when there is no such command.
-async fn cosmic_hdr(args: Vec<OsString>) -> Result<(), Option<String>> {
+async fn cosmic_hdr(args: Vec<OsString>, expected_key: String) -> Result<(), Option<String>> {
     let output = tokio::process::Command::new("cosmic-hdr")
+        .env("COSMIC_HDR_EXPECTED_KEY", expected_key)
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
@@ -2049,34 +2028,40 @@ async fn cosmic_hdr(args: Vec<OsString>) -> Result<(), Option<String>> {
     }
 }
 
-/// Runs `cosmic-hdr profile` for `connector`: stores `profile` for it, or removes
+/// Runs `cosmic-hdr profile` for `target`: stores `profile` for it, or removes
 /// its profile when `None`.
-fn icc_command(connector: String, profile: Option<PathBuf>) -> Task<app::Message> {
+fn icc_command(target: hdr::Target, profile: Option<PathBuf>) -> Task<app::Message> {
+    let connector = target.connector;
     cosmic::task::future(async move {
         let profile = profile.map_or_else(|| "none".into(), PathBuf::into_os_string);
         let args = vec!["profile".into(), profile, connector.clone().into()];
-        let result = cosmic_hdr(args).await.map_err(|said| match said {
-            None => fl!("hdr", "icc-not-found"),
-            Some(said) if said.is_empty() => fl!("hdr", "icc-failed"),
-            Some(said) => said,
-        });
+        let result = cosmic_hdr(args, target.key)
+            .await
+            .map_err(|said| match said {
+                None => fl!("hdr", "icc-not-found"),
+                Some(said) if said.is_empty() => fl!("hdr", "icc-failed"),
+                Some(said) => said,
+            });
         app::Message::from(Message::IccResult(connector, Arc::new(result)))
     })
 }
 
-/// Runs `cosmic-hdr calibrate` for `connector`. It shows its patterns with a
+/// Runs `cosmic-hdr calibrate` for `target`. It shows its patterns with a
 /// player that takes the keys itself, and ends when one is picked or it is left.
-fn calibrate_command(connector: String) -> Task<app::Message> {
+fn calibrate_command(target: hdr::Target) -> Task<app::Message> {
+    let connector = target.connector;
     cosmic::task::future(async move {
         let args = vec!["calibrate".into(), connector.clone().into()];
-        let result = cosmic_hdr(args).await.map_err(|said| match said {
-            None => fl!("hdr", "calibrate-not-found"),
-            // its own message is the last line: the player may have written before it
-            Some(said) => match said.lines().rfind(|line| !line.trim().is_empty()) {
-                Some(line) => line.trim().to_string(),
-                None => fl!("hdr", "calibrate-failed"),
-            },
-        });
+        let result = cosmic_hdr(args, target.key)
+            .await
+            .map_err(|said| match said {
+                None => fl!("hdr", "calibrate-not-found"),
+                // its own message is the last line: the player may have written before it
+                Some(said) => match said.lines().rfind(|line| !line.trim().is_empty()) {
+                    Some(line) => line.trim().to_string(),
+                    None => fl!("hdr", "calibrate-failed"),
+                },
+            });
         app::Message::from(Message::HdrCalibrateResult(connector, Arc::new(result)))
     })
 }

@@ -1,4 +1,5 @@
 [workspace]
+exclude = ["third-party/cosmic-mime-apps", "third-party/cryoglyph"]
 members = [
     "cosmic-settings",
     "cosmic-hdr-applet",
@@ -116,6 +117,15 @@ debug = true
 # [patch.'https://github.com/pop-os/dbus-settings-bindings']
 # upower_dbus = { path = "../dbus-settings-bindings/upower" }
 
+# See third-party/README.md for the pinned upstream sources and update criteria.
+[patch."https://github.com/pop-os/cosmic-mime-apps"]
+cosmic-mime-apps = { path = "third-party/cosmic-mime-apps" }
+
+[patch."https://github.com/iced-rs/cryoglyph.git"]
+cryoglyph = { path = "third-party/cryoglyph" }
+
 [patch.crates-io]
+# Upstream's memmap2 0.9 update while the API was still 0.7.
+xkbcommon = { git = "https://github.com/rust-x-bindings/xkbcommon-rs", rev = "b2b00494ee6714eb042b723a5c07d715be96bfa1" }
 atspi = { git = "https://github.com/wash2/atspi" }
 atspi-common = { git = "https://github.com/wash2/atspi" }
