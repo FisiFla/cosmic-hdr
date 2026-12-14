@@ -58,7 +58,7 @@ use super::{ImportDmaWl, ImportMemWl};
 #[cfg(feature = "wayland_frontend")]
 use crate::{
     backend::renderer::{BufferType, buffer_type},
-    wayland::{compositor::SurfaceData, dmabuf::get_dmabuf, shm},
+    wayland::{compositor::SurfaceData, shm},
 };
 use crate::{
     backend::{
@@ -579,7 +579,7 @@ impl<A: GraphicsApi> GpuManager<A> {
     {
         match buffer_type(buffer) {
             Some(BufferType::Dma) => {
-                let dmabuf = get_dmabuf(buffer).unwrap();
+                let dmabuf = &super::utils::dmabuf_for_surface(buffer, Some(surface));
                 let mut texture = MultiTexture::from_surface(Some(surface), dmabuf.size(), dmabuf.format());
 
                 if !self.devices.iter().any(|device| target_node == *device.node()) {
@@ -2266,7 +2266,7 @@ where
         surface: Option<&SurfaceData>,
         damage: &[Rectangle<i32, BufferCoords>],
     ) -> Result<<Self as RendererSuper>::TextureId, <Self as RendererSuper>::Error> {
-        let dmabuf = get_dmabuf(buffer).expect("import_dma_buffer without checking buffer type?");
+        let dmabuf = &super::utils::dmabuf_for_surface(buffer, surface);
         let texture = MultiTexture::from_surface(surface, dmabuf.size(), dmabuf.format());
         let texture_ref = texture.0.clone();
         let res = import_dmabuf_internal(
@@ -3757,7 +3757,7 @@ where
         surface: Option<&crate::wayland::compositor::SurfaceData>,
         damage: &[Rectangle<i32, BufferCoords>],
     ) -> Result<Self::TextureId, Self::Error> {
-        let dmabuf = get_dmabuf(buffer).expect("import_dma_buffer without checking buffer type?");
+        let dmabuf = &super::utils::dmabuf_for_surface(buffer, surface);
         let texture = MultiTexture::from_surface(surface, dmabuf.size(), dmabuf.format());
         let texture_ref = texture.0.clone();
         let res = import_dmabuf_internal::<R, T>(

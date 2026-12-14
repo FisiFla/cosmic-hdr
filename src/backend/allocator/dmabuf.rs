@@ -136,11 +136,11 @@ bitflags::bitflags! {
 
 #[derive(Debug, Clone)]
 /// Strong reference to a dmabuf handle
-pub struct Dmabuf(pub(crate) Arc<DmabufInternal>);
+pub struct Dmabuf(pub(crate) Arc<DmabufInternal>, Option<YuvHints>);
 
 #[derive(Debug, Clone)]
 /// Weak reference to a dmabuf handle
-pub struct WeakDmabuf(pub(crate) Weak<DmabufInternal>);
+pub struct WeakDmabuf(pub(crate) Weak<DmabufInternal>, Option<YuvHints>);
 
 impl PartialEq for Dmabuf {
     #[inline]
@@ -228,7 +228,7 @@ impl DmabufBuilder {
             return None;
         }
 
-        Some(Dmabuf(Arc::new(self.internal)))
+        Some(Dmabuf(Arc::new(self.internal), None))
     }
 }
 
@@ -302,7 +302,7 @@ impl Dmabuf {
 
     /// Create a weak reference to this dmabuf
     pub fn weak(&self) -> WeakDmabuf {
-        WeakDmabuf(Arc::downgrade(&self.0))
+        WeakDmabuf(Arc::downgrade(&self.0), self.1)
     }
 
     /// Presumably compatible device for buffer import
@@ -324,7 +324,14 @@ impl Dmabuf {
 
     /// The conversion hints attached to this dmabuf (see [`YuvHints`]).
     pub fn yuv_hints(&self) -> YuvHints {
-        *self.0.yuv_hints.lock().unwrap()
+        self.1.unwrap_or_else(|| *self.0.yuv_hints.lock().unwrap())
+    }
+
+    /// Keep a Wayland surface's conversion separate from other users of
+    /// the same buffer, including imports on another render thread.
+    #[cfg(feature = "wayland_frontend")]
+    pub(crate) fn for_surface(&self, hints: Option<YuvHints>) -> Self {
+        Dmabuf(self.0.clone(), hints)
     }
 
     /// Attaches conversion hints to this dmabuf (see [`YuvHints`]).
@@ -509,7 +516,7 @@ impl WeakDmabuf {
     /// Fails if no strong references exist anymore and the handle was already closed.
     #[inline]
     pub fn upgrade(&self) -> Option<Dmabuf> {
-        self.0.upgrade().map(Dmabuf)
+        self.0.upgrade().map(|inner| Dmabuf(inner, self.1))
     }
 
     /// Returns true if there are not any strong references remaining

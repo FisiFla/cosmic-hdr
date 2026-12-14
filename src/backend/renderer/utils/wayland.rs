@@ -23,6 +23,10 @@ use std::{
 };
 
 use super::{CommitCounter, DamageBag, DamageSet, DamageSnapshot, SurfaceView};
+use crate::backend::allocator::{
+    Buffer as _, Fourcc,
+    dmabuf::{Dmabuf, YuvHints},
+};
 use tracing::{error, instrument, warn};
 use wayland_server::protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface};
 
@@ -356,6 +360,38 @@ impl RendererSurfaceState {
     }
 }
 
+// Kept outside RendererSurfaceState because imports already hold its lock.
+#[derive(Default)]
+struct SurfaceYuvHints(Mutex<YuvHints>);
+
+/// The conversion selected for this surface by the most recent commit.
+pub fn surface_yuv_hints(states: &SurfaceData) -> Option<YuvHints> {
+    states
+        .data_map
+        .get::<SurfaceYuvHints>()
+        .map(|h| *h.0.lock().unwrap())
+}
+
+pub(crate) fn dmabuf_for_surface(buffer: &WlBuffer, surface: Option<&SurfaceData>) -> Dmabuf {
+    crate::wayland::dmabuf::get_dmabuf(buffer)
+        .expect("import_dma_buffer without checking buffer type?")
+        .for_surface(surface.and_then(surface_yuv_hints))
+}
+
+fn apply_yuv_hints(data: &mut RendererSurfaceState, states: &SurfaceData, next: YuvHints) {
+    if surface_yuv_hints(states).unwrap_or_default() == next {
+        return;
+    }
+    let hints = states.data_map.get_or_insert_threadsafe(SurfaceYuvHints::default);
+    *hints.0.lock().unwrap() = next;
+    data.textures.clear();
+    #[cfg(feature = "renderer_multi")]
+    crate::backend::renderer::multigpu::clear_surface_textures(states);
+    if let Some(size) = data.buffer_dimensions {
+        data.damage.add([Rectangle::from_size(size)]);
+    }
+}
+
 /// Handler to let smithay take over buffer management.
 ///
 /// Needs to be called first on the commit-callback of
@@ -367,6 +403,15 @@ impl RendererSurfaceState {
 /// become usable for surfaces handled this way.
 #[profiling::function]
 pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
+    on_commit_buffer_handler_with_yuv::<D>(surface, None)
+}
+
+/// Like [`on_commit_buffer_handler`], applying committed YCbCr metadata even
+/// when no new buffer was attached, including synchronized child surfaces.
+pub fn on_commit_buffer_handler_with_yuv<D: 'static>(
+    surface: &WlSurface,
+    hints: Option<fn(&SurfaceData, Fourcc) -> YuvHints>,
+) {
     if !is_sync_subsurface(surface) {
         let mut new_surfaces = Vec::new();
         with_surface_tree_upward(
@@ -387,6 +432,14 @@ pub fn on_commit_buffer_handler<D: 'static>(surface: &WlSurface) {
                     .lock()
                     .unwrap();
                 data.update_buffer(states);
+                if let Some(hints) = hints {
+                    let next = data
+                        .buffer()
+                        .and_then(|b| crate::wayland::dmabuf::get_dmabuf(b).ok())
+                        .map(|buffer| hints(states, buffer.format().code))
+                        .unwrap_or_default();
+                    apply_yuv_hints(&mut data, states, next);
+                }
             },
             |_, _, _| true,
         );
@@ -683,4 +736,67 @@ where
     }
 
     Ok(Some(render_damage))
+}
+
+#[cfg(test)]
+mod yuv_tests {
+    use super::*;
+    use crate::backend::allocator::{
+        Modifier,
+        dmabuf::{DmabufFlags, YuvRange},
+    };
+
+    #[test]
+    fn two_surfaces_can_interpret_the_same_buffer_independently() {
+        // Only exercise the handle and cache identity. No driver import here.
+        let fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+        let mut builder = Dmabuf::builder((4, 4), Fourcc::Nv12, Modifier::Linear, DmabufFlags::empty());
+        assert!(builder.add_plane(fd, 0, 4));
+        let shared = builder.build().unwrap();
+        let surface = |range| {
+            shared.for_surface(Some(YuvHints {
+                range: Some(range),
+                ..Default::default()
+            }))
+        };
+        let limited = surface(YuvRange::Limited);
+        let full = surface(YuvRange::Full);
+        assert_eq!(limited, full);
+        assert_eq!(
+            limited.weak().upgrade().unwrap().yuv_hints().range,
+            Some(YuvRange::Limited)
+        );
+        assert_eq!(full.yuv_hints().range, Some(YuvRange::Full));
+        assert_eq!(shared.yuv_hints(), YuvHints::default());
+    }
+
+    #[test]
+    fn metadata_only_commit_damages_the_retained_frame_and_reset_clears_hints() {
+        let surface = SurfaceData {
+            role: None,
+            data_map: Default::default(),
+            cached_state: compositor::MultiCache::new(),
+        };
+        let size = Size::from((32, 24));
+        let mut data = RendererSurfaceState {
+            buffer_dimensions: Some(size),
+            ..Default::default()
+        };
+        for range in [Some(YuvRange::Limited), Some(YuvRange::Full), None] {
+            let before = data.current_commit();
+            let next = YuvHints {
+                range,
+                ..Default::default()
+            };
+            apply_yuv_hints(&mut data, &surface, next);
+            assert_eq!(surface_yuv_hints(&surface), Some(next));
+            assert_eq!(
+                data.damage_since(Some(before)).as_ref(),
+                &[Rectangle::from_size(size)]
+            );
+            let after = data.current_commit();
+            apply_yuv_hints(&mut data, &surface, next);
+            assert_eq!(after, data.current_commit());
+        }
+    }
 }

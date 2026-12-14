@@ -630,12 +630,11 @@ pub trait ImportDmaWl: ImportDma {
     fn import_dma_buffer(
         &mut self,
         buffer: &wl_buffer::WlBuffer,
-        _surface: Option<&crate::wayland::compositor::SurfaceData>,
+        surface: Option<&crate::wayland::compositor::SurfaceData>,
         damage: &[Rectangle<i32, BufferCoord>],
     ) -> Result<Self::TextureId, Self::Error> {
-        let dmabuf = crate::wayland::dmabuf::get_dmabuf(buffer)
-            .expect("import_dma_buffer without checking buffer type?");
-        self.import_dmabuf(dmabuf, Some(damage))
+        let dmabuf = utils::dmabuf_for_surface(buffer, surface);
+        self.import_dmabuf(&dmabuf, Some(damage))
     }
 }
 

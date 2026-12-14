@@ -1,0 +1,16 @@
+name: HDR integration
+
+on:
+  push:
+    branches: [smithay/hdr]
+  pull_request:
+    branches: [smithay/hdr]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: FisiFla/cosmic-hdr/.github/workflows/integration.yml@main
+    with:
+      component: smithay/hdr
