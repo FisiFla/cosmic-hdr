@@ -5,7 +5,7 @@ use crate::{
     state::ClientState,
     utils::prelude::*,
     wayland::{
-        handlers::color_representation::hint_committed_buffers,
+        handlers::color_representation::committed_hints,
         protocols::color_management::refresh_preferred,
     },
 };
@@ -15,7 +15,7 @@ use smithay::{
         input::InputTime,
         renderer::{
             element::{Kind, surface::KindEvaluation},
-            utils::{on_commit_buffer_handler, with_renderer_surface_state},
+            utils::{on_commit_buffer_handler_with_yuv, with_renderer_surface_state},
         },
     },
     desktop::{LayerSurface, PopupKind, WindowSurfaceType, layer_map_for_output},
@@ -269,11 +269,8 @@ impl CompositorHandler for State {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        // what the client said about its YCbCr buffers has to be on them before they are imported
-        hint_committed_buffers(surface);
-
-        // first load the buffer for various smithay helper functions (which also initializes the RendererSurfaceState)
-        on_commit_buffer_handler::<Self>(surface);
+        // Update buffers and their conversion together, before any renderer imports them.
+        on_commit_buffer_handler_with_yuv::<Self>(surface, Some(committed_hints));
 
         // and refresh smithays internal state
         self.common.on_commit(surface);

@@ -17,8 +17,8 @@
 //! that the GPU draws the bytes into (the chroma plane as one of the full
 //! width: Cb in the even columns, Cr in the odd ones).
 //!
-//! `HDR_TESTS_VERBOSE=1` prints what was read; `HDR_TESTS_REQUIRE_GPU=1`
-//! fails the test when no driver could be tried.
+//! Run the hardware check with `--include-ignored`. It fails when no driver
+//! could be tried. `HDR_TESTS_VERBOSE=1` prints what was read.
 
 mod common;
 
@@ -485,6 +485,7 @@ fn reference_values() {
 }
 
 #[test]
+#[ignore = "requires a render node with NV12 import"]
 fn ycbcr_import_uses_the_named_matrix_and_range() {
     let _guard = common::lock();
     let mut paths: Vec<PathBuf> = fs::read_dir("/dev/dri")
@@ -545,11 +546,6 @@ fn ycbcr_import_uses_the_named_matrix_and_range() {
             }
         }
     }
-    if tried == 0 {
-        if std::env::var("HDR_TESTS_REQUIRE_GPU").is_ok_and(|v| v == "1") {
-            panic!("HDR_TESTS_REQUIRE_GPU=1 but no driver here could be given an NV12 buffer");
-        }
-        eprintln!("SKIPPED: no driver here could be given an NV12 buffer");
-    }
+    assert!(tried > 0, "no driver here could be given an NV12 buffer");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

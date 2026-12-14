@@ -5,15 +5,12 @@ use smithay::{
             Element,
             surface::{KindEvaluation, WaylandSurfaceRenderElement},
         },
-        utils::RendererSurfaceStateUserData,
+        utils::{RendererSurfaceStateUserData, surface_yuv_hints},
     },
     reexports::wayland_server::protocol::wl_surface,
     render_elements,
     utils::{Logical, Physical, Point, Rectangle, Scale},
-    wayland::{
-        compositor::{self, TraversalAction},
-        dmabuf::get_dmabuf,
-    },
+    wayland::compositor::{self, TraversalAction},
 };
 use tracing::warn;
 
@@ -94,12 +91,7 @@ pub fn push_render_elements_from_surface_tree<R>(
                 // converted by the EGL import. On a plane the driver's default
                 // conversion would apply (nothing sets COLOR_ENCODING and
                 // COLOR_RANGE), so such a buffer is never scanned out.
-                let converted = data
-                    .lock()
-                    .unwrap()
-                    .buffer()
-                    .and_then(|buffer| get_dmabuf(buffer).ok())
-                    .is_some_and(|dmabuf| !dmabuf.yuv_hints().is_empty());
+                let converted = surface_yuv_hints(states).is_some_and(|hints| !hints.is_empty());
 
                 if has_view {
                     match WaylandSurfaceRenderElement::from_surface(

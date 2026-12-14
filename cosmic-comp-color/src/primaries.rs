@@ -176,8 +176,7 @@ impl Chromaticities {
         let (gx, gy) = (self.g[0] - self.r[0], self.g[1] - self.r[1]);
         let (bx, by) = (self.b[0] - self.r[0], self.b[1] - self.r[1]);
         let area = 0.5 * (gx * by - gy * bx).abs();
-        // Written as `!(.. >= ..)` so that a NaN area is rejected too.
-        if !(area >= 1e-6) {
+        if !area.is_finite() || area < 1e-6 {
             return false;
         }
         self.try_rgb_to_xyz().is_some()
@@ -222,10 +221,8 @@ mod tests {
     }
 
     fn assert_mat_close(m: Mat3, expected: [[f64; 3]; 3], tol: f64) {
-        for r in 0..3 {
-            for c in 0..3 {
-                assert_close(m.0[r][c], expected[r][c], tol);
-            }
+        for (row, want) in m.0.into_iter().zip(expected) {
+            assert_vec_close(row, want, tol);
         }
     }
 

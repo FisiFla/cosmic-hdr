@@ -414,10 +414,10 @@ impl ImageDescriptionBuilder {
             max_cll = None;
             max_fall = None;
         }
-        if let (Some(cll), Some(fall)) = (max_cll, max_fall) {
-            if fall > cll {
-                max_fall = None;
-            }
+        if let (Some(cll), Some(fall)) = (max_cll, max_fall)
+            && fall > cll
+        {
+            max_fall = None;
         }
 
         let luminances = match self.luminances {

@@ -79,11 +79,12 @@ pub fn plan(
         .iter()
         .position(|word| word == "--")
         .unwrap_or(words.len());
-    // `gamemoderun gamescope -f -- game` as well
-    let gamescope = words[..head]
-        .iter()
-        .position(|word| file_name(word) == Some("gamescope"));
-    let mpv = file_name(&words[0]) == Some("mpv");
+    // Only the program (or gamemoderun's program) can be gamescope.
+    // A media path or a game argument can have that basename too.
+    let at = usize::from(file_name(&words[0]) == Some("gamemoderun"));
+    let program = words[..head].get(at).and_then(|word| file_name(word));
+    let gamescope = (program == Some("gamescope")).then_some(at);
+    let mpv = program == Some("mpv");
 
     let wanted: &[(&str, &str)] = if mpv {
         &[]
@@ -102,8 +103,8 @@ pub fn plan(
         if !words[at + 1..head].iter().any(|word| word == GAMESCOPE_HDR) {
             words.insert(at + 1, GAMESCOPE_HDR.into());
         }
-    } else if mpv && !words[1..head].iter().any(|word| names_vo(word)) {
-        words.insert(1, MPV_VO.into());
+    } else if mpv && !words[at + 1..head].iter().any(|word| names_vo(word)) {
+        words.insert(at + 1, MPV_VO.into());
     }
 
     Plan {
@@ -286,6 +287,26 @@ mod tests {
         let plan = super::plan(&command, true, false, unset);
         assert_eq!(plan.env, IN_GAMESCOPE);
         assert_eq!(plan.command, command);
+    }
+
+    #[test]
+    fn run_ignores_gamescope_outside_the_executable_position() {
+        for command in [
+            words(&["echo", "gamescope"]),
+            words(&["gamemoderun", "game", "gamescope"]),
+        ] {
+            let plan = plan(&command, true, false, unset);
+            assert_eq!(plan.command, command);
+            assert_eq!(plan.env, PROTON);
+        }
+        assert_eq!(
+            plan_of(&words(&["mpv", "/media/gamescope"])),
+            words(&["mpv", "--vo=gpu-next", "/media/gamescope"])
+        );
+        assert_eq!(
+            plan_of(&words(&["gamemoderun", "gamescope", "game"])),
+            words(&["gamemoderun", "gamescope", "--hdr-enabled", "game"])
+        );
     }
 
     #[test]

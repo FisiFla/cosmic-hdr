@@ -6,7 +6,8 @@
 use crate::settings::{self, Ids, Outputs, Setting};
 use cosmic_comp_config::HdrState;
 use std::env;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, TryLockError};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -173,65 +174,104 @@ fn set_peak(outputs: &mut Outputs, key: &str, peak: u32) {
     }
 }
 
-/// Puts the peak of `name` back to `saved` in the settings as they are
-/// stored now: `outputs` was read before the patterns were shown, and the
-/// settings application or the compositor may have written since (the
-/// compositor moves an entry from the connector name to the display's id).
-fn restore(outputs: &mut Outputs, name: &str, ids: &Ids, saved: u32) -> Result<(), String> {
-    let mut stored = settings::load()?;
-    restore_in(&mut stored, name, ids, saved);
-    settings::save(&stored)?;
-    *outputs = stored;
-    Ok(())
+/// Keep the lock across both the temporary peak and the final write. It belongs
+/// to the display even if the compositor moves the config entry from its port.
+fn calibration_lock(display: &str) -> Result<fs::File, String> {
+    let mut hash = DefaultHasher::new();
+    display.hash(&mut hash);
+    let lock =
+        cosmic_comp_config::hdr_lock_file(&format!("calibrate-{:016x}.lock", hash.finish()))?;
+    lock.try_lock().map_err(|err| match err {
+        TryLockError::WouldBlock => "this display is already being calibrated".to_owned(),
+        TryLockError::Error(err) => format!("cannot lock calibration: {err}"),
+    })?;
+    Ok(lock)
 }
 
-fn restore_in(stored: &mut Outputs, name: &str, ids: &Ids, saved: u32) {
-    if let (Some(key), _) = settings::find(stored, name, ids) {
-        set_peak(stored, &key, saved);
+/// Apply the final peak only while the temporary one is still present. An
+/// explicit change or removal during calibration takes precedence.
+fn restore_in(stored: &mut Outputs, key: &str, ids: &Ids, peak: u32) -> bool {
+    if let (Some(key), entry) = settings::find(stored, key, ids)
+        && entry.peak_nits == Setting::Peak.limits().1
+    {
+        set_peak(stored, &key, peak);
+        return true;
     }
+    false
 }
 
-/// The script's `calibrate`. Ok(None): nothing chosen. `outputs` is the
-/// stored settings afterwards.
-pub fn calibrate(
-    outputs: &mut Outputs,
-    name: &str,
-    ids: &Ids,
-    state: Option<&HdrState>,
-) -> Result<Option<u32>, String> {
+fn finish(key: &str, ids: &Ids, peak: u32) -> Result<Option<Outputs>, String> {
+    let _lock = settings::write_lock()?;
+    let mut stored = settings::load()?;
+    if !restore_in(&mut stored, key, ids, peak) {
+        return Ok(None);
+    }
+    settings::save(&stored)?;
+    Ok(Some(stored))
+}
+
+/// On selection return the updated settings. A cancellation commits no choice.
+pub fn calibrate(name: &str) -> Result<Option<Outputs>, String> {
     let mpv = find_in_path("mpv").ok_or_else(|| "calibrate needs mpv".to_owned())?;
-    ready(state, name)?;
-    let (key, entry) = settings::find(outputs, name, ids);
+    let state = settings::load_state().filter(HdrState::is_live);
+    ready(state.as_ref(), name)?;
+    settings::check_target(state.as_ref(), name)?;
+    let ids = settings::ids(state.as_ref());
+    let _calibration = calibration_lock(ids.get(name).map_or(name, String::as_str))?;
+    let steps = steps(env::var("COSMIC_HDR_CALIBRATE_NITS").ok().as_deref());
+    let guard = SignalGuard::install();
+    let lock = settings::write_lock()?;
+    let mut outputs = settings::load()?;
+    let (key, entry) = settings::find(&outputs, name, &ids);
     let Some(key) = key.filter(|_| entry.enabled) else {
         return Err(format!(
             "{name} is not in HDR mode; run `cosmic-hdr on {name}` first"
         ));
     };
-    // COSMIC_HDR_CALIBRATE_NITS="100 150" replaces the list (for tests).
-    let steps = steps(env::var("COSMIC_HDR_CALIBRATE_NITS").ok().as_deref());
-    println!("{INSTRUCTIONS}");
-
     let saved = entry.peak_nits;
-    // Installed before the peak changes, so that an interrupt cannot leave it changed.
-    let guard = SignalGuard::install();
+    println!("{INSTRUCTIONS}");
     let work = make_work_dir().map_err(|err| format!("cannot make a work directory: {err}"))?;
-    let outcome = session(outputs, &key, &steps, &work, &mpv, name, saved);
-    let restored = restore(outputs, name, ids, saved);
+    set_peak(&mut outputs, &key, Setting::Peak.limits().1);
+    let raised = settings::save(&outputs);
+    drop(lock);
+    if let Err(err) = raised {
+        let _ = fs::remove_dir(&work);
+        return Err(err);
+    }
+
+    let mut outcome = session(&steps, &work, &mpv, name, saved);
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        outcome = Err("calibrate interrupted".to_owned());
+    } else if matches!(outcome, Ok(Some(_))) {
+        let now = settings::load_state().filter(HdrState::is_live);
+        if ready(now.as_ref(), name).is_err()
+            || settings::ids(now.as_ref()).get(name) != ids.get(name)
+        {
+            outcome = Err(format!("the display on {name} has changed or disconnected"));
+        }
+    }
+    let peak = match &outcome {
+        Ok(Some(peak)) => *peak,
+        _ => saved,
+    };
+    let written = finish(&key, &ids, peak);
     let _ = fs::remove_dir_all(&work);
     drop(guard);
 
-    let chosen = outcome?;
-    restored?;
-    if INTERRUPTED.load(Ordering::SeqCst) {
-        return Err("calibrate interrupted; the peak is unchanged".to_owned());
+    let written = written.map_err(|err| match &outcome {
+        Err(why) => format!("{why}. Could not restore the peak: {err}"),
+        Ok(_) => format!("could not finish calibration: {err}"),
+    })?;
+    match outcome? {
+        None => Ok(None),
+        Some(_) if written.is_none() => {
+            Err("peak changed during calibration, leaving the new setting alone".to_owned())
+        }
+        Some(_) => Ok(written),
     }
-    Ok(chosen)
 }
 
-/// The work between installing the signal guard and restoring the peak.
 fn session(
-    outputs: &mut Outputs,
-    key: &str,
     steps: &[u32],
     work: &Path,
     mpv: &Path,
@@ -262,8 +302,6 @@ fn session(
     );
     fs::write(&keys, bindings).map_err(|err| format!("cannot write {}: {err}", keys.display()))?;
 
-    set_peak(outputs, key, Setting::Peak.limits().1);
-    settings::save(outputs)?;
     thread::sleep(Duration::from_millis(1500));
 
     // The step nearest the stored peak, or 800 when none is stored.
@@ -311,16 +349,43 @@ fn session(
     {
         args.push(format!("--input-ipc-server={ipc}"));
     }
-    // The exit status does not matter: the result file does.
-    Command::new(mpv)
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let mut child = Command::new(mpv)
         .args(&args)
         .args(&files)
-        .status()
+        .spawn()
         .map_err(|err| format!("cannot run mpv: {err}"))?;
+    let status = loop {
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|err| format!("cannot wait for mpv: {err}"))?
+        {
+            break status;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    if !status.success() {
+        return Err(format!("mpv failed ({status})"));
+    }
     thread::sleep(Duration::from_millis(300));
-    Ok(fs::read_to_string(&result)
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok()))
+    match fs::read_to_string(&result) {
+        Ok(text) => text
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|nits| steps.contains(nits))
+            .map(Some)
+            .ok_or_else(|| "invalid calibration result".to_owned()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("cannot read calibration result: {err}")),
+    }
 }
 
 #[cfg(test)]

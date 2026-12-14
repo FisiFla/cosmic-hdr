@@ -1060,7 +1060,7 @@ impl InnerDevice {
             .get(&conn)
             .cloned()
             .map(Ok)
-            .unwrap_or_else(|| create_output_for_conn(drm, conn))
+            .unwrap_or_else(|| create_output_for_conn(drm, conn, self.dev_node))
             .context("Failed to create `Output`")?;
 
         let non_desktop = match drm_helpers::get_property_val(drm, conn, "non-desktop") {
@@ -1257,11 +1257,21 @@ fn hdr_capability(drm: &DrmDevice, conn: connector::Handle) -> super::hdr::HdrCa
     }
 }
 
-fn create_output_for_conn(drm: &mut DrmDevice, conn: connector::Handle) -> Result<Output> {
+fn create_output_for_conn(
+    drm: &mut DrmDevice,
+    conn: connector::Handle,
+    node: DrmNode,
+) -> Result<Output> {
     let conn_info = drm
         .get_connector(conn, false)
         .with_context(|| "Failed to query connector info")?;
-    let interface = drm_helpers::interface_name(drm, conn)?;
+    let port = format!(
+        "card{}-{}",
+        node.minor(),
+        drm_helpers::interface_name(drm, conn)?
+    );
+    let ports = cosmic_comp_config::drm_connectors().unwrap_or_default();
+    let interface = cosmic_comp_config::connector_name(&port, &ports).to_owned();
     let edid_info = drm_helpers::edid_info(drm, conn)
         .inspect_err(|err| warn!(?err, "failed to get EDID for {}", interface))
         .ok();

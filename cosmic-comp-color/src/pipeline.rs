@@ -52,6 +52,20 @@ impl SurfaceDecode {
         black_nits: 0.0,
     };
 
+    /// For extended linear scRGB, 1.0 names an encoding scale, not a
+    /// ceiling. Without a higher declared peak, preserve highlights up to
+    /// what the display can show. This estimate is for SDR captures only.
+    pub fn capture_headroom(&self, output_headroom: f64) -> f64 {
+        if self.tf == TransferFunction::Linear
+            && self.max_nits < self.ref_nits
+            && self.peak_nits <= self.ref_nits
+        {
+            output_headroom
+        } else {
+            self.headroom()
+        }
+    }
+
     /// How far the content goes above its reference white: its peak as a
     /// multiple of it, black taken off both. Above 1.0 the content is shown
     /// brighter than SDR white on an output that has the room.
@@ -311,6 +325,27 @@ mod tests {
             peak_nits,
             hlg_system_gamma(peak_nits),
         )
+    }
+
+    #[test]
+    fn scrgb_capture_separates_diffuse_white_from_highlights() {
+        let decode = crate::description::ImageDescription::windows_scrgb().decode();
+        let white = 203.0;
+        let peak = 800.0;
+        let headroom = decode.capture_headroom(peak / white);
+        let capture = |nits| {
+            let frame = decode_surface([nits / 80.0; 3], &decode, white, peak, &BT709);
+            let rolled = capture_roll_off(frame, white, headroom * white);
+            (rolled[0] * 255.0).round() as u8
+        };
+        assert!(capture(white) < capture(400.0));
+        assert_eq!(decode.capture_headroom(1.0), 1.0);
+        assert_eq!(SurfaceDecode::SRGB.capture_headroom(peak / white), 1.0);
+        let declared = SurfaceDecode {
+            peak_nits: 600.0,
+            ..decode
+        };
+        assert_eq!(declared.capture_headroom(peak / white), 600.0 / white);
     }
 
     #[test]

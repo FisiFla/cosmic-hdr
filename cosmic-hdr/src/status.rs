@@ -12,26 +12,35 @@ use std::path::Path;
 
 /// Connector names that sysfs reports as connected, sorted like the script does.
 pub fn connected() -> Vec<String> {
-    let Ok(dir) = fs::read_dir("/sys/class/drm") else {
-        return Vec::new();
-    };
-    let mut cards: Vec<String> = dir
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("card") && name.contains('-'))
-        .collect();
-    cards.sort();
-    cards
-        .into_iter()
-        .filter_map(|card| {
-            let status = fs::read_to_string(format!("/sys/class/drm/{card}/status")).ok()?;
-            if status.trim() != "connected" {
-                return None;
-            }
-            card.split_once('-')
-                .map(|(_, connector)| connector.to_owned())
+    let ports = cosmic_comp_config::drm_connectors().unwrap_or_default();
+    ports
+        .iter()
+        .filter_map(|port| {
+            let status = fs::read_to_string(format!("/sys/class/drm/{port}/status")).ok()?;
+            (status.trim() == "connected")
+                .then(|| cosmic_comp_config::connector_name(port, &ports).to_owned())
         })
         .collect()
+}
+
+/// Preserve offline configuration by exact name, but never guess between GPUs.
+pub fn resolve_output(name: String, connected: &[String]) -> Result<String, String> {
+    let mut matches = connected.iter().filter(|port| {
+        **port == name
+            || port
+                .split_once('-')
+                .is_some_and(|(card, short)| card.starts_with("card") && short == name)
+    });
+    let Some(first) = matches.next() else {
+        return Ok(name);
+    };
+    if matches.next().is_some() {
+        return Err(format!(
+            "{name} is ambiguous, use a full output name from: {}",
+            connected.join(", ")
+        ));
+    }
+    Ok(first.clone())
 }
 
 fn reason(unavailable: Option<HdrUnavailable>) -> Option<&'static str> {
@@ -185,6 +194,22 @@ pub fn lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ambiguous_output_requires_card_name() {
+        let pair = ["card0-DP-1".into(), "card1-DP-1".into()];
+        assert!(resolve_output("DP-1".into(), &pair).is_err());
+        assert_eq!(
+            resolve_output("card1-DP-1".into(), &pair).unwrap(),
+            "card1-DP-1"
+        );
+        assert_eq!(
+            resolve_output("DP-1".into(), &pair[..1]).unwrap(),
+            "card0-DP-1"
+        );
+        assert_eq!(resolve_output("DP-2".into(), &pair).unwrap(), "DP-2");
+    }
+
     use cosmic_comp_config::{HdrOutputConfig, IccOutputState};
 
     fn reported(active: bool, unavailable: Option<HdrUnavailable>) -> HdrOutputState {

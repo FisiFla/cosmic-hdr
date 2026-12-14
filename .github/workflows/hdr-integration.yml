@@ -1,0 +1,16 @@
+name: HDR integration
+
+on:
+  push:
+    branches: [comp/hdr]
+  pull_request:
+    branches: [comp/hdr]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: FisiFla/cosmic-hdr/.github/workflows/integration.yml@main
+    with:
+      component: comp/hdr

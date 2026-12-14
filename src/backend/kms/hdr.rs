@@ -476,13 +476,9 @@ fn output_state(output: &Output) -> Option<HdrOutputState> {
 
 static PUBLISHED: Mutex<Option<HdrState>> = Mutex::new(None);
 
-/// Writes what the outputs can do and are doing to the `hdr_state` state key,
-/// if it is not what was written last. Main thread only.
-pub fn publish<'a>(outputs: impl Iterator<Item = &'a Output>) {
+fn reported_state(outputs: impl Iterator<Item = (String, HdrOutputState)>) -> HdrState {
     let mut state = HdrState::for_this_process();
-    state.outputs = outputs
-        .filter_map(|output| Some((output.name(), output_state(output)?)))
-        .collect();
+    state.outputs = outputs.collect();
     // Whoever writes settings stores them under the id. Not for displays
     // that share one: see [`migrated`].
     let shared: HashSet<String> =
@@ -495,7 +491,14 @@ pub fn publish<'a>(outputs: impl Iterator<Item = &'a Output>) {
             output.id = None;
         }
     }
+    state
+}
 
+/// Writes what the outputs can do and are doing to the `hdr_state` state key,
+/// if it is not what was written last. Main thread only.
+pub fn publish<'a>(outputs: impl Iterator<Item = &'a Output>) {
+    let state =
+        reported_state(outputs.filter_map(|output| Some((output.name(), output_state(output)?))));
     let mut published = PUBLISHED.lock().unwrap();
     if published.as_ref() == Some(&state) {
         return;
@@ -821,6 +824,26 @@ mod tests {
         let map = HashMap::from([("HDMI-A-1".to_string(), cfg(3))]);
         let new = migrated(&map, &outputs).expect("something moves");
         assert_eq!(new, HashMap::from([("GSM TV".to_string(), cfg(3))]));
+    }
+
+    #[test]
+    fn both_cards_publish_dp1_even_when_their_displays_share_an_id() {
+        let ports = ["card0-DP-1".to_owned(), "card1-DP-1".to_owned()];
+        for ids in [["panel A", "panel B"], ["panel A", "panel A"]] {
+            let state = reported_state(ports.iter().zip(ids).map(|(port, id)| {
+                let name = cosmic_comp_config::connector_name(port, &ports);
+                let output = HdrOutputState {
+                    id: Some(id.to_owned()),
+                    ..Default::default()
+                };
+                (name.to_owned(), output)
+            }));
+            assert_eq!(state.outputs.len(), 2);
+            for (port, id) in ports.iter().zip(ids) {
+                let expected = (ids[0] != ids[1]).then_some(id);
+                assert_eq!(state.outputs[port].id.as_deref(), expected);
+            }
+        }
     }
 
     #[test]

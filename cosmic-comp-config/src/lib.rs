@@ -74,6 +74,64 @@ pub enum DecorationPreference {
     ServerSide,
 }
 
+/// Keep the lock files outside the compositor's watched configuration directory.
+/// The settings themselves can be replaced by rename, so locking them is unsafe.
+pub fn hdr_lock_file(name: &str) -> Result<std::fs::File, String> {
+    use std::{
+        fs::{self, File},
+        os::unix::fs::OpenOptionsExt,
+    };
+
+    let dir = cosmic_config::get_config_dir()
+        .ok_or("no config directory")?
+        .join("cosmic-hdr");
+    let open = || {
+        fs::create_dir_all(&dir)?;
+        File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(dir.join(name))
+    };
+    open().map_err(|err| format!("cannot open {name}: {err}"))
+}
+
+/// All DRM connector names, including unplugged ports. Keep names stable
+/// when a cable moves between two cards that both offer e.g. DP-1.
+pub fn drm_connectors() -> std::io::Result<Vec<String>> {
+    let mut ports = Vec::new();
+    for entry in std::fs::read_dir("/sys/class/drm")? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        if let Some((card, _)) = name.split_once('-')
+            && card
+                .strip_prefix("card")
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_some()
+        {
+            ports.push(name);
+        }
+    }
+    ports.sort();
+    Ok(ports)
+}
+
+/// A short name is safe only when it identifies a single port.
+pub fn connector_name<'a>(port: &'a str, ports: &[String]) -> &'a str {
+    let Some((_, short)) = port.split_once('-') else {
+        return port;
+    };
+    if ports.iter().any(|other| other == port)
+        && !ports.iter().any(|other| {
+            other != port && other.split_once('-').is_some_and(|(_, name)| name == short)
+        })
+    {
+        short
+    } else {
+        port
+    }
+}
+
 /// HDR settings of one output. Stored in `hdr_outputs` under the display's
 /// id (see [`HdrOutputState::id`]), or under the connector name for legacy
 /// entries and displays without an id.
@@ -214,6 +272,19 @@ impl HdrState {
 #[cfg(test)]
 mod hdr_state_tests {
     use super::*;
+
+    #[test]
+    fn connector_names_disambiguate_cards_before_edid_lookup() {
+        let ports = [
+            "card0-DP-1".into(),
+            "card1-DP-1".into(),
+            "card0-HDMI-A-1".into(),
+        ];
+        assert_eq!(connector_name("card0-DP-1", &ports), "card0-DP-1");
+        assert_eq!(connector_name("card1-DP-1", &ports), "card1-DP-1");
+        assert_eq!(connector_name("card0-HDMI-A-1", &ports), "HDMI-A-1");
+        assert_eq!(connector_name("card1-DP-1", &[]), "card1-DP-1");
+    }
 
     #[test]
     fn stat_start_time_survives_odd_command_names() {

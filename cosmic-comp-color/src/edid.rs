@@ -149,12 +149,12 @@ pub fn parse(edid: &[u8]) -> Option<EdidHdr> {
 ///   those blocks), as is a trailing partial block;
 /// - every block's checksum fixed.
 ///
-/// Input shorter than 128 bytes is returned unchanged.
+/// Without a complete EDID base block there is no safe payload to print.
 pub fn redact_serial(edid: &[u8]) -> Vec<u8> {
-    let mut out = edid.to_vec();
-    if out.len() < BLOCK {
-        return out;
+    if edid.len() < BLOCK || edid[..8] != EDID_HEADER {
+        return Vec::new();
     }
+    let mut out = edid.to_vec();
     let whole = out.len() / BLOCK * BLOCK;
     out[whole..].fill(0);
     out[12..16].fill(0);
@@ -168,7 +168,7 @@ pub fn redact_serial(edid: &[u8]) -> Vec<u8> {
             // Byte 2 is where the detailed descriptors start (below 4: there
             // are none); they run in 18-byte slots up to the checksum.
             let mut off = usize::from(block[2]);
-            while off >= 4 && off + 18 <= BLOCK - 1 {
+            while off >= 4 && off + 18 < BLOCK {
                 blank_serial_text(&mut block[off..off + 18]);
                 off += 18;
             }
@@ -698,8 +698,14 @@ mod tests {
     }
 
     #[test]
-    fn redact_serial_short_input_unchanged() {
-        assert_eq!(redact_serial(&TV[..10]), TV[..10].to_vec());
+    fn redact_serial_omits_incomplete_and_unrecognized_base_blocks() {
+        let mut edid = TV.to_vec();
+        edid[12..16].copy_from_slice(b"UNIT");
+        for len in 0..BLOCK {
+            assert!(redact_serial(&edid[..len]).is_empty());
+        }
+        edid[0] = 0xff;
+        assert!(redact_serial(&edid).is_empty());
     }
 
     fn identity(name: Option<&str>, product: u16, serial: u32) -> EdidIdentity {

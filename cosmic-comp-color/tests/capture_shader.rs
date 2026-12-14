@@ -1,8 +1,8 @@
 //! Numerical checks of the capture shader (`capture.frag`) against the
 //! pure-Rust reference `cosmic_comp_color::pipeline::capture_roll_off`.
 //!
-//! Each test takes the global GL lock and creates its own `Gpu`; a test that
-//! cannot get a GPU prints "SKIPPED" and returns.
+//! These tests require EGL. Run with `--include-ignored` on a render node
+//! or with `HDR_TESTS_SURFACELESS=1` for the software renderer.
 
 mod common;
 
@@ -19,15 +19,6 @@ const OUTPUTS: [(f64, f64); 5] = [
     (100.0, 4000.0),
     (250.0, 250.0),
 ];
-
-fn skip_or_gpu() -> Option<Gpu> {
-    let gpu = Gpu::new();
-    if gpu.is_none() {
-        // Already reported by Gpu::new; the explicit marker makes it greppable.
-        eprintln!("SKIPPED: GPU read-back unavailable");
-    }
-    gpu
-}
 
 fn run(gpu: &mut Gpu, sdr: f64, peak: f64, input: &[[f32; 4]]) -> Vec<[f32; 4]> {
     gpu.run_texture_shader(
@@ -63,9 +54,43 @@ fn frame_colours(sdr: f64, peak: f64) -> Vec<[f32; 4]> {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
+fn scrgb_only_capture_preserves_highlights_at_eight_bits() {
+    use cosmic_comp_color::{
+        description::ImageDescription, pipeline::decode_surface, primaries::BT709,
+    };
+
+    let _guard = common::lock();
+    let mut gpu = Gpu::new();
+    let decode = ImageDescription::windows_scrgb().decode();
+    let (white, peak) = (203.0, 800.0);
+    let input = [white, 400.0, 600.0, peak].map(|nits| {
+        let frame = decode_surface([nits / 80.0; 3], &decode, white, peak, &BT709);
+        let v = frame[0] as f32;
+        [v, v, v, 1.0]
+    });
+    let bound = decode.capture_headroom(peak / white) * white;
+    let captured = run(&mut gpu, white, bound, &input);
+    let codes: Vec<_> = captured
+        .iter()
+        .map(|rgba| (rgba[0] * 255.0).round() as u8)
+        .collect();
+    assert_eq!(codes.len(), input.len());
+    // At eight bits the shoulder can round both 600 and 800 to white.
+    // The regression was that even diffuse white and 400 both clipped.
+    assert!(codes[0] < codes[1] && codes[1] < codes[3], "{codes:?}");
+    assert!(codes.windows(2).all(|p| p[0] <= p[1]), "{codes:?}");
+    for (texel, code) in input.into_iter().zip(codes) {
+        let expected = capture_roll_off([texel[0] as f64; 3], white, bound);
+        assert!(code.abs_diff((expected[0] * 255.0).round() as u8) <= 1);
+    }
+}
+
+#[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn capture_matches_the_reference() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     for (sdr, peak) in OUTPUTS {
         let input = frame_colours(sdr, peak);
         let out = run(&mut gpu, sdr, peak, &input);
@@ -90,9 +115,10 @@ fn capture_matches_the_reference() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn capture_ends_at_sdr_white() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     for (sdr, peak) in OUTPUTS {
         let top = frame_value(peak, sdr);
         // the peak, in white and in one channel, and values a frame should
@@ -118,9 +144,10 @@ fn capture_ends_at_sdr_white() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn capture_keeps_what_is_below_the_knee_to_the_bit() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     // 200 nit white on a 700 nit display: the knee is near the frame value
     // 0.74. Every 8-bit value below it has to come out as it went in, or an
     // SDR window in a capture would differ from the same window in a capture
@@ -144,9 +171,10 @@ fn capture_keeps_what_is_below_the_knee_to_the_bit() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn capture_keeps_transparent_texels() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     // premultiplied: half-transparent highlight, and nothing at all
     let input = [[1.5, 1.5, 1.5, 0.5], [0.0, 0.0, 0.0, 0.0]];
     let out = run(&mut gpu, 200.0, 700.0, &input);

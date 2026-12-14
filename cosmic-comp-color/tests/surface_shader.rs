@@ -2,8 +2,8 @@
 //! the pure-Rust reference `cosmic_comp_color::pipeline::decode_surface`, plus
 //! pass-through and clipping checks of the same shader.
 //!
-//! Each test takes the global GL lock and creates its own `Gpu`; a test that
-//! cannot get a GPU prints "SKIPPED" and returns.
+//! These tests require EGL. Run with `--include-ignored` on a render node
+//! or with `HDR_TESTS_SURFACELESS=1` for the software renderer.
 
 mod common;
 
@@ -38,14 +38,6 @@ const COLOUR_TYPES: [UniformType; 8] = [
     UniformType::_1f,
     UniformType::_1f,
 ];
-
-fn skip_or_gpu() -> Option<Gpu> {
-    let gpu = Gpu::new();
-    if gpu.is_none() {
-        eprintln!("SKIPPED: GPU read-back unavailable");
-    }
-    gpu
-}
 
 /// Rounds through half precision, as the RGBA16F input texture does.
 fn q(x: f32) -> f32 {
@@ -158,7 +150,7 @@ impl Report {
                 "input {input:?}, channel {c}, shader {got}, reference {want}, case {case}"
             );
         }
-        if !(diff <= tol) {
+        if !diff.is_finite() || diff > tol {
             self.failures.push(format!(
                 "{case}: input {input:?} channel {c}: shader {got} reference {want} diff {diff:e} tol {tol:e}"
             ));
@@ -208,9 +200,10 @@ fn run_grid(
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn stage_off_is_passthrough() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let input = [
         [-0.5, 0.0, 0.25, 1.0],
         [1.0, 2.0, 7.5, 1.0],
@@ -329,9 +322,10 @@ fn decode_contents() -> Vec<(&'static str, SurfaceDecode)> {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn decode_matches_reference() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let inputs = grid(&[0.0, 0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]);
     let mut rep = Report::new("decode_matches_reference");
     for (label, content) in decode_contents() {
@@ -346,9 +340,10 @@ fn decode_matches_reference() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn scrgb_matches_reference() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let inputs = grid(&[-0.5, 0.0, 0.1, 0.5, 1.0, 2.5, 6.0]);
     let content = ImageDescription::windows_scrgb().decode();
     let mut rep = Report::new("scrgb_matches_reference");
@@ -362,9 +357,10 @@ fn scrgb_matches_reference() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn sdr_target_never_exceeds_white() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let u = DecodeUniforms::new(&SurfaceDecode::HDR10, 80.0, 80.0, &BT709);
     let levels: Vec<f32> = (0..=20).map(|i| i as f32 * 0.05).collect();
     let texels: Vec<[f32; 4]> = levels.iter().map(|&c| [c, c, c, 1.0]).collect();
@@ -400,9 +396,10 @@ fn sdr_target_never_exceeds_white() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn premultiplied_alpha() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let content = SurfaceDecode::HDR10;
     let u = DecodeUniforms::new(&content, 200.0, 800.0, &BT709);
     let encoded: [[f32; 3]; 2] = [[0.6, 0.2, 0.1], [0.75, 0.75, 0.75]];
@@ -427,9 +424,10 @@ fn premultiplied_alpha() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn zero_alpha_and_finite() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let u = DecodeUniforms::new(&SurfaceDecode::HDR10, 200.0, 800.0, &BT709);
     let input = [
         [0.0, 0.0, 0.0, 0.0],
@@ -462,9 +460,10 @@ fn zero_alpha_and_finite() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn clipping_still_works() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let texel = [[0.5, 0.5, 0.5, 1.0]];
 
     let (names, values) = uniform_lists(&DecodeUniforms::OFF, 1, IDENTITY);

@@ -525,7 +525,11 @@ impl Surface {
     }
 
     pub fn hdr_changed(&mut self) {
-        let _ = self.thread_command.send(ThreadCommand::HdrChanged);
+        // HdrChanged queues a frame, which would undo DpmsOff. On wake we
+        // read the latest config once, including any changes made while off.
+        if self.dpms {
+            let _ = self.thread_command.send(ThreadCommand::HdrChanged);
+        }
     }
 
     pub fn allow_frame_flags(&mut self, flag: bool, flags: FrameFlags) {
@@ -577,7 +581,7 @@ impl Surface {
         if self.dpms != on {
             self.dpms = on;
             if on {
-                self.schedule_render();
+                self.hdr_changed();
             } else {
                 let _ = self.thread_command.send(ThreadCommand::DpmsOff);
             }
@@ -1462,7 +1466,7 @@ impl SurfaceThreadState {
             vrr = has_active_fullscreen;
         }
 
-        color::watch_hdr_content();
+        color::watch_hdr_content(self.hdr.params.map_or(1.0, |p| p.headroom() as f64));
         let mut elements = output_elements(
             Some(&render_node),
             &mut renderer,

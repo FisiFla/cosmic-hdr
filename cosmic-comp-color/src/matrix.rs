@@ -88,7 +88,11 @@ mod tests {
 
     #[test]
     fn inverse_times_self_is_identity() {
-        let m = Mat3([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]]);
+        let m = Mat3([
+            [0.4124, 0.3576, 0.1805],
+            [0.2126, 0.7152, 0.0722],
+            [0.0193, 0.1192, 0.9505],
+        ]);
         let inv = m.inverse().expect("non-singular");
         let p = m.mul(&inv);
         for r in 0..3 {
@@ -107,7 +111,10 @@ mod tests {
     #[test]
     fn to_cols_f32_is_column_major() {
         let m = Mat3([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]);
-        assert_eq!(m.to_cols_f32(), [1.0, 4.0, 7.0, 2.0, 5.0, 8.0, 3.0, 6.0, 9.0]);
+        assert_eq!(
+            m.to_cols_f32(),
+            [1.0, 4.0, 7.0, 2.0, 5.0, 8.0, 3.0, 6.0, 9.0]
+        );
     }
 
     #[test]

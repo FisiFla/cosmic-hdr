@@ -14,7 +14,9 @@ use smithay::backend::allocator::gbm::GbmDevice;
 use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture, ffi};
 pub use smithay::backend::renderer::gles::{Uniform, UniformName, UniformType, UniformValue};
-use smithay::backend::renderer::{Bind, Color32F, Frame, ImportMem, Offscreen, Renderer};
+use smithay::backend::renderer::{
+    Bind, Color32F, Frame, ImportMem, Offscreen, Renderer, TextureFilter,
+};
 use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
 
 /// Serialises GL work across test threads. Each test takes this lock, then
@@ -29,37 +31,36 @@ pub struct Gpu {
     renderer: GlesRenderer,
 }
 
-/// Every GPU skip goes through here. Normally it prints "SKIPPED: <reason>" and
-/// returns None. With `HDR_TESTS_REQUIRE_GPU=1` it panics instead, so a machine
-/// without a GPU cannot produce a green run that proves nothing.
-fn skip(reason: &str) -> Option<Gpu> {
-    if std::env::var("HDR_TESTS_REQUIRE_GPU").is_ok_and(|v| v == "1") {
-        panic!("HDR_TESTS_REQUIRE_GPU=1 but GPU unavailable: {reason}");
-    }
-    eprintln!("SKIPPED: {reason}");
-    None
-}
-
 impl Gpu {
-    /// None when no usable render node / EGL / half-float render target
-    /// exists; tests then print "SKIPPED: <reason>" to stderr and return.
-    /// See [`skip`] for `HDR_TESTS_REQUIRE_GPU`.
-    pub fn new() -> Option<Gpu> {
-        let nodes = match Gpu::nodes() {
-            Ok(nodes) => nodes,
-            Err(reason) => return skip(&reason),
-        };
+    pub fn new() -> Gpu {
+        if Self::surfaceless() {
+            return Self::software().expect("surfaceless EGL renderer");
+        }
         let mut reasons = Vec::new();
-        for node in &nodes {
-            match Gpu::open(node) {
-                Ok(gpu) => {
-                    eprintln!("harness: using render node {}", node.display());
-                    return Some(gpu);
-                }
+        for node in Gpu::nodes().expect("GPU read-back requires a render node") {
+            match Gpu::open(&node) {
+                Ok(gpu) => return gpu,
                 Err(e) => reasons.push(format!("{}: {e}", node.display())),
             }
         }
-        skip(&format!("no usable render node: {}", reasons.join("; ")))
+        panic!("no usable render node: {}", reasons.join("; "));
+    }
+
+    fn surfaceless() -> bool {
+        let software = std::env::var("HDR_TESTS_SURFACELESS").is_ok_and(|v| v == "1");
+        assert!(
+            !software || !std::env::var("HDR_TESTS_REQUIRE_GPU").is_ok_and(|v| v == "1"),
+            "cannot substitute software for a required GPU"
+        );
+        software
+    }
+
+    fn software() -> Result<Gpu, String> {
+        // SAFETY: the native display owns no resources borrowed from the caller.
+        let display =
+            unsafe { EGLDisplay::new(smithay::backend::egl::native::EGLSurfacelessDisplay) }
+                .map_err(|e| format!("surfaceless EGL display: {e}"))?;
+        Self::from_display(display)
     }
 
     /// The render nodes there are, in order.
@@ -80,18 +81,13 @@ impl Gpu {
         Ok(nodes)
     }
 
-    /// Runs `test` on every render node that can be used, one after the
-    /// other, for what depends on the driver. Returns how many there were;
-    /// with none, the same skip as [`Gpu::new`].
-    #[allow(dead_code)]
+    /// Runs on each available render node, or one explicit surfaceless context.
     pub fn on_every_node(mut test: impl FnMut(&str, &mut Gpu)) -> usize {
-        let nodes = match Gpu::nodes() {
-            Ok(nodes) => nodes,
-            Err(reason) => {
-                skip(&reason);
-                return 0;
-            }
-        };
+        if Self::surfaceless() {
+            test("surfaceless", &mut Self::new());
+            return 1;
+        }
+        let nodes = Gpu::nodes().expect("GPU read-back requires a render node");
         let (mut count, mut reasons) = (0, Vec::new());
         for node in &nodes {
             match Gpu::open(node) {
@@ -103,7 +99,7 @@ impl Gpu {
             }
         }
         if count == 0 {
-            skip(&format!("no usable render node: {}", reasons.join("; ")));
+            panic!("no usable render node: {}", reasons.join("; "));
         } else {
             for reason in reasons {
                 eprintln!("SKIPPED: {reason}");
@@ -123,6 +119,15 @@ impl Gpu {
         // SAFETY: the GBM device is owned by the EGL display we create here and
         // lives as long as the renderer (smithay keeps it alive internally).
         let display = unsafe { EGLDisplay::new(gbm) }.map_err(|e| format!("egl display: {e}"))?;
+        Self::from_display(display)
+    }
+
+    pub fn set_filter(&mut self, filter: TextureFilter) {
+        self.renderer.upscale_filter(filter).unwrap();
+        self.renderer.downscale_filter(filter).unwrap();
+    }
+
+    fn from_display(display: EGLDisplay) -> Result<Gpu, String> {
         let context = EGLContext::new(&display).map_err(|e| format!("egl context: {e}"))?;
         // SAFETY: the context is freshly created and not current elsewhere.
         let mut renderer =
@@ -131,7 +136,9 @@ impl Gpu {
         let probe: Result<GlesTexture, _> =
             renderer.create_buffer(Fourcc::Abgr16161616f, Size::from((1, 1)));
         probe.map_err(|e| format!("no RGBA16F render target: {e}"))?;
-        Ok(Gpu { renderer })
+        let mut gpu = Gpu { renderer };
+        gpu.set_filter(TextureFilter::Nearest);
+        Ok(gpu)
     }
 
     /// Single-float-uniform form of [`Gpu::run_texture_shader_with`].

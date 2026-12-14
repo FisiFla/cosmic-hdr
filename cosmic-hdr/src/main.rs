@@ -140,115 +140,138 @@ fn print_lines(lines: &[String]) {
     }
 }
 
-/// Saves the settings, then shows them.
-fn finish(outputs: &Outputs, profiles: &profile::Profiles) -> Result<(), String> {
-    settings::save(outputs)?;
+/// A malformed ICC file must not prevent switching HDR off.
+fn show_saved(outputs: &Outputs) {
+    let profiles = profile::load().unwrap_or_else(|err| {
+        eprintln!("warning: {err}");
+        profile::Profiles::new()
+    });
     let state = settings::load_state();
     let live = state.as_ref().is_some_and(HdrState::is_live);
     print_lines(&status::lines(
         outputs,
-        profiles,
+        &profiles,
         state.as_ref(),
         live,
         &status::connected(),
     ));
+}
+
+fn set_profile(file: Option<String>, given: Option<String>) -> Result<(), String> {
+    let connected = status::connected();
+    let name = profile::pick_output(given.as_deref(), &connected)?;
+    let name = status::resolve_output(name, &connected)?;
+    let prepared = if let Some(file) = file.as_deref() {
+        let path = Path::new(file);
+        let data = profile::read_file(path)?;
+        let description = profile::check(&data)
+            .map_err(|reason| format!("{}: the file {reason}", path.display()))?;
+        Some((
+            path,
+            data,
+            description.unwrap_or_else(|| profile::file_label(path)),
+        ))
+    } else {
+        None
+    };
+
+    let lock = settings::write_lock()?;
+    let mut profiles = profile::load()?;
+    let state = settings::load_state().filter(HdrState::is_live);
+    settings::check_target(state.as_ref(), &name)?;
+    let selected = if let Some((path, data, shown)) = prepared {
+        let dir = profile::data_dir().ok_or(
+            "cannot find where to keep profiles: neither XDG_DATA_HOME nor HOME is an absolute path",
+        )?;
+        Some((profile::store(path, &data, &dir)?, shown))
+    } else {
+        None
+    };
+    // Without a live mapping, only touch the explicitly selected connector.
+    let live = settings::ids(state.as_ref());
+    profile::set(
+        &mut profiles,
+        &name,
+        &live,
+        selected.as_ref().map(|(path, _)| path.as_path()),
+    );
+    profile::save(&profiles)?;
+    drop(lock);
+    let Some((stored, shown)) = selected else {
+        println!("{name}: no profile");
+        return Ok(());
+    };
+    println!("{name}: using {shown} ({})", stored.display());
+    if state
+        .as_ref()
+        .and_then(|state| state.outputs.get(&name))
+        .is_some_and(|output| output.active)
+    {
+        println!("{name} is in HDR mode now: the profile takes effect once HDR is off");
+    }
+    if !connected.contains(&name) {
+        println!("note: no output called {name} is connected now");
+    }
+    Ok(())
+}
+
+fn edit(
+    given: Option<String>,
+    change: impl FnOnce(&mut cosmic_comp_config::HdrOutputConfig),
+) -> Result<(), String> {
+    let lock = settings::write_lock()?;
+    let mut outputs = settings::load()?;
+    let state = settings::load_state();
+    let ids = settings::ids(state.as_ref());
+    let live = settings::ids(state.as_ref().filter(|state| state.is_live()));
+    let connected = status::connected();
+    let name = settings::pick_output(&outputs, given.as_deref(), &ids, &connected)?;
+    let name = status::resolve_output(name, &connected)?;
+    change(settings::edit(&mut outputs, &name, &ids, &live));
+    settings::save(&outputs)?;
+    drop(lock);
+    show_saved(&outputs);
     Ok(())
 }
 
 fn run(command: Command) -> Result<(), String> {
-    // Before the settings are read: a settings file that cannot be read is
-    // one of the things a report is for.
-    if let Command::Report(path) = &command {
-        return report::report(path);
-    }
-    let mut outputs = settings::load()?;
-    let mut profiles = profile::load()?;
-    let state = settings::load_state();
-    let live_now = state.as_ref().is_some_and(HdrState::is_live);
-    let ids = settings::ids(state.as_ref());
-    let live = settings::ids(state.as_ref().filter(|state| state.is_live()));
-    let connected = status::connected();
-    let pick = |outputs: &Outputs, given: Option<&str>| {
-        settings::pick_output(outputs, given, &ids, &connected)
-    };
-
     match command {
+        Command::Help | Command::Version => Ok(()),
+        Command::Report(path) => report::report(&path),
+        Command::Profile(file, given) => set_profile(file, given),
         Command::Status => {
+            let state = settings::load_state();
             print_lines(&status::lines(
-                &outputs,
-                &profiles,
+                &settings::load()?,
+                &profile::load()?,
                 state.as_ref(),
-                live_now,
-                &connected,
+                state.as_ref().is_some_and(HdrState::is_live),
+                &status::connected(),
             ));
             Ok(())
         }
-        Command::Help | Command::Version | Command::Report(_) => Ok(()),
-        Command::Profile(file, given) => {
-            let name = profile::pick_output(given.as_deref(), &connected)?;
-            let Some(file) = file else {
-                profile::set(&mut profiles, &name, &ids, None);
-                profile::save(&profiles)?;
-                println!("{name}: no profile");
-                return Ok(());
-            };
-            let path = Path::new(&file);
-            let data = profile::read_file(path)?;
-            let description = profile::check(&data)
-                .map_err(|reason| format!("{}: the file {reason}", path.display()))?;
-            let dir = profile::data_dir().ok_or(
-                "cannot find where to keep profiles: neither XDG_DATA_HOME nor HOME is an absolute path",
+        Command::Calibrate(given) => {
+            let state = settings::load_state();
+            let connected = status::connected();
+            let name = settings::pick_output(
+                &settings::load()?,
+                given.as_deref(),
+                &settings::ids(state.as_ref()),
+                &connected,
             )?;
-            let stored = profile::store(path, &data, &dir)?;
-            profile::set(&mut profiles, &name, &ids, Some(&stored));
-            profile::save(&profiles)?;
-            let shown = description.unwrap_or_else(|| profile::file_label(path));
-            println!("{name}: using {shown} ({})", stored.display());
-            let in_hdr = state
-                .as_ref()
-                .and_then(|state| state.outputs.get(&name))
-                .is_some_and(|output| output.active);
-            if live_now && in_hdr {
-                println!("{name} is in HDR mode now: the profile takes effect once HDR is off");
-            }
-            if !connected.contains(&name) {
-                println!("note: no output called {name} is connected now");
+            let name = status::resolve_output(name, &connected)?;
+            if let Some(outputs) = calibrate::calibrate(&name)? {
+                show_saved(&outputs);
+            } else {
+                println!("nothing chosen, peak unchanged");
             }
             Ok(())
         }
-        Command::Enable(on, given) => {
-            let name = pick(&outputs, given.as_deref())?;
-            settings::edit(&mut outputs, &name, &ids, &live).enabled = on;
-            finish(&outputs, &profiles)
-        }
-        Command::Force(on, given) => {
-            let name = pick(&outputs, given.as_deref())?;
-            settings::edit(&mut outputs, &name, &ids, &live).force = on;
-            finish(&outputs, &profiles)
-        }
-        Command::PeakAuto(given) => {
-            let name = pick(&outputs, given.as_deref())?;
-            settings::edit(&mut outputs, &name, &ids, &live).peak_nits = 0;
-            finish(&outputs, &profiles)
-        }
+        Command::Enable(enabled, given) => edit(given, move |output| output.enabled = enabled),
+        Command::Force(force, given) => edit(given, move |output| output.force = force),
+        Command::PeakAuto(given) => edit(given, |output| output.peak_nits = 0),
         Command::Set(setting, value, given) => {
-            let name = pick(&outputs, given.as_deref())?;
-            setting.set(settings::edit(&mut outputs, &name, &ids, &live), value);
-            finish(&outputs, &profiles)
-        }
-        Command::Calibrate(given) => {
-            let name = pick(&outputs, given.as_deref())?;
-            let running = state.as_ref().filter(|state| state.is_live());
-            match calibrate::calibrate(&mut outputs, &name, &ids, running)? {
-                None => {
-                    println!("nothing chosen, peak unchanged");
-                    Ok(())
-                }
-                Some(peak) => {
-                    settings::edit(&mut outputs, &name, &ids, &live).peak_nits = peak;
-                    finish(&outputs, &profiles)
-                }
-            }
+            edit(given, move |output| setting.set(output, value))
         }
     }
 }

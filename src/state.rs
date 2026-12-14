@@ -41,7 +41,7 @@ use cosmic_comp_config::{
     DecorationPreference,
     output::comp::{OutputConfig, OutputState},
 };
-use cosmic_config::ConfigSet;
+use cosmic_config::{ConfigGet, ConfigSet};
 use i18n_embed::{
     DesktopLanguageRequester,
     fluent::{FluentLanguageLoader, fluent_language_loader},
@@ -704,13 +704,36 @@ impl State {
             BackendData::Kms(kms) => kms.hdr_display_ids(),
             _ => return,
         };
-        let Some(new) =
-            crate::backend::kms::hdr::migrated(&self.common.config.cosmic_conf.hdr_outputs, &ids)
-        else {
+        // A hotplug can race the CLI or Settings. Never migrate the cached
+        // map over a newer write, or block the event loop on another writer.
+        if self.common.config.cosmic_conf.hdr_outputs.is_empty() {
+            return;
+        }
+        let lock = match cosmic_comp_config::hdr_lock_file("settings.lock") {
+            Ok(lock) => lock,
+            Err(err) => {
+                warn!(target: "cosmic_comp::hdr", "Cannot migrate settings: {err}");
+                return;
+            }
+        };
+        if let Err(err) = lock.try_lock() {
+            warn!(target: "cosmic_comp::hdr", "Cannot lock settings for migration: {err}");
+            return;
+        }
+        let config = &self.common.config.cosmic_helper;
+        let stored = match config.get("hdr_outputs") {
+            Ok(stored) => stored,
+            Err(err) => {
+                warn!(target: "cosmic_comp::hdr", "Cannot read settings for migration: {err}");
+                return;
+            }
+        };
+        let Some(new) = crate::backend::kms::hdr::migrated(&stored, &ids) else {
             return;
         };
-        if let Err(err) = self.common.config.cosmic_helper.set("hdr_outputs", &new) {
+        if let Err(err) = config.set("hdr_outputs", &new) {
             warn!(target: "cosmic_comp::hdr", "Unable to write hdr_outputs: {}", err);
+            return;
         }
         self.common.config.cosmic_conf.hdr_outputs = new;
         self.backend

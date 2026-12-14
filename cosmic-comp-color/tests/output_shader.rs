@@ -1,8 +1,8 @@
 //! Numerical checks of the output shader (`offscreen.frag`) against the
 //! pure-Rust reference maths in `cosmic_comp_color::pipeline`.
 //!
-//! Each test takes the global GL lock and creates its own `Gpu`; a test that
-//! cannot get a GPU prints "SKIPPED" and returns.
+//! These tests require EGL. Run with `--include-ignored` on a render node
+//! or with `HDR_TESTS_SURFACELESS=1` for the software renderer.
 
 mod common;
 
@@ -89,19 +89,14 @@ fn run_output(
     gpu.run_texture_shader_with(OUTPUT_SHADER, &names, &values, input)
 }
 
-fn skip_or_gpu() -> Option<Gpu> {
-    let gpu = Gpu::new();
-    if gpu.is_none() {
-        // Already reported by Gpu::new; the explicit marker makes it greppable.
-        eprintln!("SKIPPED: GPU read-back unavailable");
-    }
-    gpu
-}
-
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn harness_roundtrip() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
+    // Exercise the production defaults on a power-of-two row. Numerical
+    // tests below isolate shader arithmetic from neighbouring texels.
+    gpu.set_filter(smithay::backend::renderer::TextureFilter::Linear);
     let input = [
         [-0.5, 0.0, 0.25, 1.0],
         [1.0, 2.0, 7.5, 1.0],
@@ -127,9 +122,10 @@ fn harness_roundtrip() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn sdr_passthrough() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let input: Vec<[f32; 4]> = [0.0f32, 0.01, 0.1, 0.25, 0.5, 0.75, 1.0]
         .iter()
         .flat_map(|&r| [0.0f32, 0.5, 1.0].map(move |g| [r, g, 1.0 - r, 1.0]))
@@ -160,26 +156,31 @@ fn sdr_passthrough() {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hdr_encode_matches_reference() {
     hdr_encode_check(OutputSignal::Pq, 0.0);
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hdr_encode_matches_reference_wideness_half() {
     hdr_encode_check(OutputSignal::Pq, 0.5);
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hdr_encode_matches_reference_wideness_full() {
     hdr_encode_check(OutputSignal::Pq, 1.0);
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hlg_encode_matches_reference() {
     hdr_encode_check(OutputSignal::Hlg, 0.0);
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hlg_encode_matches_reference_wideness_full() {
     hdr_encode_check(OutputSignal::Hlg, 1.0);
 }
@@ -189,7 +190,7 @@ fn hlg_encode_matches_reference_wideness_full() {
 /// primaries, white, values above 1.0 and negative components.
 fn hdr_encode_check(signal: OutputSignal, w: f64) {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let primaries = primaries_for(w);
     let gamut = gamut_for(w);
 
@@ -259,18 +260,20 @@ fn hdr_encode_check(signal: OutputSignal, w: f64) {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hdr_no_nan() {
     no_nan_check(OutputSignal::Pq);
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn hlg_no_nan() {
     no_nan_check(OutputSignal::Hlg);
 }
 
 fn no_nan_check(signal: OutputSignal) {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let input = [[0.0, 0.0, 0.0, 0.0], [0.25, 0.25, 0.25, 0.5]];
     let u = output_uniforms(0.0, 0.0, signal.shader_mode(), 203.0, 400.0);
     let out = run_output(&mut gpu, u, gamut_for(0.0), &input);
@@ -289,9 +292,10 @@ fn no_nan_check(signal: OutputSignal) {
 }
 
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn invert_clamps() {
     let _guard = common::lock();
-    let Some(mut gpu) = skip_or_gpu() else { return };
+    let mut gpu = Gpu::new();
     let input = [[2.0, 0.5, -1.0, 1.0]];
     let u = output_uniforms(1.0, 0.0, 0.0, 203.0, 203.0);
     let out = run_output(&mut gpu, u, IDENTITY_GAMUT, &input);
@@ -325,6 +329,7 @@ fn half(v: f64) -> f64 {
 /// `IccEncode::encode`, which `tests/icc_profiles.rs` holds against the
 /// profile's curves and those against lcms2.
 #[test]
+#[ignore = "requires EGL, see docs/DEVELOPMENT.md"]
 fn icc_encode_matches_reference_on_every_gpu() {
     let _guard = common::lock();
     let source = IccEncode::shader_source(OUTPUT_SHADER);

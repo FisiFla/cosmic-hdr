@@ -1066,12 +1066,9 @@ mod tests {
         assert_eq!(lut.len(), 65);
         assert_eq!(lut[0], p.encode([0.0; 3]));
         assert_eq!(lut[64], p.encode([1.0; 3]));
-        for ch in 0..3 {
-            for k in 1..65 {
-                assert!(
-                    lut[k - 1][ch] <= lut[k][ch],
-                    "channel {ch} decreases at {k}"
-                );
+        for (k, pair) in lut.windows(2).enumerate() {
+            for (ch, (a, b)) in pair[0].iter().zip(&pair[1]).enumerate() {
+                assert!(a <= b, "channel {ch} decreases at {}", k + 1);
             }
         }
         assert!(p.encode_lut(1).is_empty());

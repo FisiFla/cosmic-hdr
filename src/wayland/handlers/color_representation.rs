@@ -1,21 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! `wp_color_representation_v1`: what a client says about its YCbCr buffers
-//! goes to the buffer, where the EGL import reads it.
+//! is applied per surface at commit, including changes to retained buffers.
 
 use smithay::{
     backend::allocator::{
-        Buffer as _, Fourcc,
+        Fourcc,
         dmabuf::{ChromaSiting, YuvColorSpace, YuvHints, YuvRange},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
-    wayland::{
-        compositor::{
-            BufferAssignment, SurfaceAttributes, SurfaceData, TraversalAction, is_sync_subsurface,
-            with_surface_tree_upward,
-        },
-        dmabuf::get_dmabuf,
-    },
+    wayland::compositor::SurfaceData,
 };
 
 use crate::{
@@ -93,38 +86,8 @@ pub fn yuv_hints(representation: ColorRepresentation, format: Fourcc) -> YuvHint
     hints
 }
 
-fn hint_committed_buffer(states: &SurfaceData) {
-    let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-    let Some(BufferAssignment::NewBuffer(buffer)) = attributes.current().buffer.as_ref() else {
-        return;
-    };
-    let Ok(dmabuf) = get_dmabuf(buffer) else {
-        return;
-    };
-    // always, also with nothing to say: the buffer may have been on a surface
-    // with another representation before
-    dmabuf.set_yuv_hints(yuv_hints(
-        surface_color_representation(states),
-        dmabuf.format().code,
-    ));
-}
-
-/// Gives every buffer this commit applies its surface's colour representation.
-///
-/// Has to run before the renderer state takes the buffers
-/// (`on_commit_buffer_handler`), and visits the same surfaces as it does. A
-/// representation that changes without a new buffer is not seen.
-pub fn hint_committed_buffers(surface: &WlSurface) {
-    if is_sync_subsurface(surface) {
-        return;
-    }
-    with_surface_tree_upward(
-        surface,
-        (),
-        |_, _, _| TraversalAction::DoChildren(()),
-        |_, states, _| hint_committed_buffer(states),
-        |_, _, _| true,
-    );
+pub fn committed_hints(states: &SurfaceData, format: Fourcc) -> YuvHints {
+    yuv_hints(surface_color_representation(states), format)
 }
 
 #[cfg(test)]

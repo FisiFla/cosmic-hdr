@@ -149,3 +149,7 @@ lto = "fat"
 [patch.crates-io]
 smithay = { path = "../smithay" }
 smithay-egui = { git = "https://github.com/Smithay/smithay-egui.git", rev = "6511552" }
+
+# Keep the optional iced_wgpu dependency on the same lru fix as Settings.
+[patch."https://github.com/iced-rs/cryoglyph.git"]
+cryoglyph = { path = "../cosmic-settings/third-party/cryoglyph" }

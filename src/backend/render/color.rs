@@ -79,6 +79,7 @@ pub fn target() -> TargetLuminance {
 }
 
 thread_local! {
+    static OUTPUT_HEADROOM: Cell<f64> = const { Cell::new(1.0) };
     static HEADROOM: Cell<f64> = const { Cell::new(1.0) };
 }
 
@@ -86,7 +87,8 @@ thread_local! {
 ///
 /// It is the elements that are watched and not what is drawn: a surface that
 /// did not change is not drawn again, and is on screen all the same.
-pub fn watch_hdr_content() {
+pub fn watch_hdr_content(output_headroom: f64) {
+    OUTPUT_HEADROOM.set(output_headroom);
     HEADROOM.set(1.0);
 }
 
@@ -196,7 +198,7 @@ pub fn surface_color(states: &SurfaceData, commit: CommitCounter) -> Option<Surf
         .map(|description| description.decode());
 
     if let Some(decode) = decode {
-        let headroom = decode.headroom();
+        let headroom = decode.capture_headroom(OUTPUT_HEADROOM.get());
         // a description with reference white at its black has none to speak of
         if headroom.is_finite() && headroom > HEADROOM.get() {
             HEADROOM.set(headroom);

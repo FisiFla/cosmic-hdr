@@ -98,11 +98,24 @@ pub fn describe_edid(edid: Option<&EdidHdr>) -> String {
     out
 }
 
-/// The EDID with its serial number removed, as hex lines (redaction happens
-/// before any byte is printed).
+/// Only include the model, capabilities and redacted bytes for a complete
+/// EDID. Hardware detection can tolerate damaged blocks, reports cannot.
 pub fn edid_section(edid: &[u8]) -> String {
-    let mut out = String::from("EDID (serial number removed):\n");
-    out.push_str(&hex_lines(&edid::redact_serial(edid)));
+    if edid.len() < 128
+        || edid.len() != (usize::from(edid[126]) + 1) * 128
+        || edid
+            .chunks_exact(128)
+            .any(|block| block.iter().copied().fold(0u8, u8::wrapping_add) != 0)
+    {
+        return "EDID omitted (invalid length or checksum)\n".to_string();
+    }
+    let redacted = edid::redact_serial(edid);
+    if redacted.is_empty() {
+        return "EDID omitted (invalid base block)\n".to_string();
+    }
+    let mut out = describe_edid(edid::parse(&redacted).as_ref());
+    out.push_str("EDID (serial number removed):\n");
+    out.push_str(&hex_lines(&redacted));
     out
 }
 
@@ -285,7 +298,7 @@ fn card_nodes() -> io::Result<Vec<PathBuf>> {
 
 fn build_report() -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "cosmic-comp HDR report");
+    let _ = writeln!(out, "cosmic-comp HDR report (redacted v2)");
     let _ = writeln!(
         out,
         "cosmic-comp version: {} (git commit: {})",
@@ -442,10 +455,6 @@ fn connector_section(out: &mut String, dev: &ReportDevice, conn: connector::Hand
     match drm_helpers::edid_blob(dev, conn) {
         Ok(blob) => {
             out.push_str("    EDID:\n");
-            out.push_str(&indent(
-                &describe_edid(edid::parse(&blob).as_ref()),
-                "      ",
-            ));
             out.push_str(&indent(&edid_section(&blob), "      "));
         }
         Err(_) => out.push_str("    EDID: none\n"),
@@ -534,15 +543,48 @@ fn crtc_section(out: &mut String, dev: &ReportDevice, crtcs: &[crtc::Handle]) {
     out.push_str(&describe_crtcs(items));
 }
 
+/// The debug representation includes user-supplied profile paths, descriptions,
+/// error details and persistent display IDs. Report only fixed diagnostic fields.
+fn describe_state(out: &mut String, state: &HdrState, ports: &[String]) {
+    let mut outputs: Vec<_> = state.outputs.iter().collect();
+    outputs.sort_by_key(|(name, _)| *name);
+    for (name, output) in outputs {
+        let name = ports
+            .iter()
+            .map(|port| cosmic_comp_config::connector_name(port, ports))
+            .find(|port| *port == name)
+            .unwrap_or("unknown connector");
+        let profile = match &output.icc {
+            None => "none",
+            Some(icc) if icc.error.is_some() => "error",
+            Some(icc) if icc.active => "active",
+            Some(_) => "inactive",
+        };
+        let _ = writeln!(
+            out,
+            "  {name}: capable={} active={} unavailable={:?} EDID peak={:?} peak={} HLG={} max bpc={:?} ICC={profile}",
+            output.capable,
+            output.active,
+            output.unavailable,
+            output.edid_peak_nits,
+            output.peak_nits,
+            output.hlg,
+            output.max_bpc
+        );
+    }
+    let _ = writeln!(out, "live: {}", yes_no(state.is_live()));
+}
+
 fn hdr_state_section(out: &mut String) {
     out.push_str("hdr_state:\n");
     let state = cosmic_config::Config::new_state("com.system76.CosmicComp", 1)
         .and_then(|config| ConfigGet::get::<HdrState>(&config, HDR_STATE_KEY));
     match state {
-        Ok(state) => {
-            let _ = writeln!(out, "{state:#?}");
-            let _ = writeln!(out, "live: {}", yes_no(state.is_live()));
-        }
+        Ok(state) => describe_state(
+            out,
+            &state,
+            &cosmic_comp_config::drm_connectors().unwrap_or_default(),
+        ),
         Err(_) => out.push_str("none reported\n"),
     }
 }
@@ -615,13 +657,61 @@ mod tests {
         assert!(text.contains("not understood"), "{text}");
     }
 
+    fn repair_test_checksum(block: &mut [u8]) {
+        block[127] = block[..127].iter().copied().fold(0u8, u8::wrapping_sub);
+    }
+
     #[test]
     fn edid_section_never_contains_original_serial_bytes() {
         let mut edid = TV.to_vec();
         edid[12..16].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        repair_test_checksum(&mut edid[..128]);
         let section = edid_section(&edid);
-        assert!(!section.is_empty());
+        assert!(section.contains("serial number removed"), "{section}");
         assert!(!section.contains("deadbeef"), "{section}");
+    }
+
+    #[test]
+    fn edid_section_omits_unparseable_bytes() {
+        let mut data = TV.to_vec();
+        assert!(edid_section(&data[..64]).contains("omitted"));
+        assert!(edid_section(&data[..128]).contains("omitted"));
+        assert!(edid_section(&data[..255]).contains("omitted"));
+        data[128] ^= 1;
+        assert!(edid_section(&data).contains("omitted"));
+        data[128] ^= 1;
+        data[0] = 0xff;
+        repair_test_checksum(&mut data[..128]);
+        assert!(edid_section(&data).contains("omitted"));
+    }
+
+    #[test]
+    fn state_report_omits_profile_text_and_display_identifiers() {
+        use cosmic_comp_config::{HdrOutputState, IccOutputState};
+        let mut state = HdrState::default();
+        state.outputs.insert(
+            "DP-1".to_owned(),
+            HdrOutputState {
+                id: Some("SECRET ID".into()),
+                icc: Some(IccOutputState {
+                    path: "/profiles/SECRET.icc".into(),
+                    description: Some("SECRET description".into()),
+                    error: Some("SECRET error".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        state
+            .outputs
+            .insert("SECRET".into(), HdrOutputState::default());
+        let mut report = String::new();
+        describe_state(&mut report, &state, &["card0-DP-1".to_owned()]);
+        assert!(
+            report.contains("DP-1") && report.contains("ICC=error"),
+            "{report}"
+        );
+        assert!(!report.contains("SECRET"), "{report}");
     }
 
     #[test]
@@ -636,7 +726,9 @@ mod tests {
         edid[slot + 3] = 0xff;
         edid[slot + 4] = 0;
         edid[slot + 5..slot + 18].copy_from_slice(b"SN4711SECRET\n");
+        repair_test_checksum(&mut edid[128..]);
         let section = edid_section(&edid);
+        assert!(section.contains("serial number removed"), "{section}");
         let secret = hex_lines(b"SECRET");
         assert!(!section.contains(secret.trim()), "{section}");
     }

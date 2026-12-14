@@ -6,6 +6,7 @@
 use cosmic_comp_config::{HDR_STATE_KEY, HdrOutputConfig, HdrState};
 use cosmic_config::{Config, ConfigGet, ConfigSet};
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::PathBuf;
 
 pub type Outputs = HashMap<String, HdrOutputConfig>;
@@ -73,6 +74,28 @@ fn shown_path() -> String {
         || "no config directory".to_owned(),
         |path| path.display().to_string(),
     )
+}
+
+/// Held only during a read-modify-write, never while waiting for the user.
+pub fn write_lock() -> Result<File, String> {
+    let file = cosmic_comp_config::hdr_lock_file("settings.lock")?;
+    file.lock()
+        .map_err(|err| format!("cannot lock settings: {err}"))?;
+    Ok(file)
+}
+
+/// Settings supplies the target captured when the dialog opened.
+pub fn check_target(state: Option<&HdrState>, name: &str) -> Result<(), String> {
+    if let Some(expected) = std::env::var_os("COSMIC_HDR_EXPECTED_KEY") {
+        let current = state
+            .filter(|s| s.is_live())
+            .and_then(|s| s.outputs.get(name))
+            .map(|out| out.id.as_deref().filter(|s| !s.is_empty()).unwrap_or(name));
+        if current.is_none_or(|key| expected != key) {
+            return Err(format!("the display on {name} has changed or disconnected"));
+        }
+    }
+    Ok(())
 }
 
 /// The settings. A missing key or directory is an empty map; a file that

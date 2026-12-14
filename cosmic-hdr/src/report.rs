@@ -3,9 +3,11 @@
 //! `cosmic-hdr report`: one text file with what the hardware, the settings
 //! and the compositor's log say, for a bug report.
 
-use crate::{profile, settings};
+use crate::{profile, settings, status};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -15,8 +17,8 @@ use std::process::{Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// A compositor binary that takes `--hdr-report`.
-pub const REPORT_MARKER: &[u8] = b"cosmic-comp HDR report";
+/// Older versions print raw profile paths and descriptions in the state section.
+pub const REPORT_MARKER: &[u8] = b"cosmic-comp HDR report (redacted v2)";
 
 /// Whether `binary`'s contents hold `REPORT_MARKER`.
 pub fn takes_report(contents: &[u8]) -> bool {
@@ -57,58 +59,66 @@ fn monotonic(entry: &Value) -> i64 {
     int_of(entry, "__MONOTONIC_TIMESTAMP").unwrap_or(0)
 }
 
-/// One journal entry of the compositor as a report line (without the time
-/// prefix), or None when it is not wanted: the HDR target and the flip
-/// timing at any level, everything else from warnings up.
+/// Keep known event names and numeric fields only. Even HDR events can carry
+/// profile paths, profile descriptions and a debug dump of the entire state.
 pub fn compositor_line(entry: &Value) -> Option<String> {
-    let object = entry.as_object()?;
-    let target = text_of(entry, "TARGET");
     let priority = int_of(entry, "PRIORITY").unwrap_or(6);
-    let wanted =
-        target == "cosmic_comp::hdr" || target.starts_with("smithay::backend::drm::surface");
-    if !wanted && priority > 4 {
-        return None;
-    }
-    let mut fields: Vec<(&String, &Value)> = object
-        .iter()
-        .filter(|(key, _)| key.starts_with("F_"))
-        .collect();
-    fields.sort_by(|a, b| a.0.cmp(b.0));
-    let fields = fields
-        .iter()
-        // An error with its causes is several lines; a report line is one.
-        .map(|(key, value)| {
-            format!(
-                "{}={}",
-                key[2..].to_lowercase(),
-                field_text(value).replace('\n', " ")
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
-    let level = if priority >= 3 {
-        match priority {
-            3 => "ERROR",
-            4 => "WARN",
-            _ => "INFO",
+    let target = match text_of(entry, "TARGET").as_str() {
+        "cosmic_comp::hdr" => "cosmic_comp::hdr",
+        name if name.starts_with("smithay::backend::drm::surface") => {
+            "smithay::backend::drm::surface"
         }
-    } else {
-        "CRIT"
+        _ if priority <= 4 => "compositor",
+        _ => return None,
     };
-    let message: String = text_of(entry, "MESSAGE")
-        .replace('\n', " ")
-        .chars()
-        .take(600)
-        .collect();
-    Some(
-        format!("{level} {target}: {message} {fields}")
-            .trim_end()
-            .to_owned(),
-    )
-}
-
-fn kernel_line(entry: &Value) -> String {
-    format!("kernel: {}", text_of(entry, "MESSAGE"))
+    let level = match priority {
+        ..=2 => "CRIT",
+        3 => "ERROR",
+        4 => "WARN",
+        _ => "INFO",
+    };
+    let message = text_of(entry, "MESSAGE");
+    let event = [
+        "HDR state",
+        "HDR is active",
+        "Changing HDR state",
+        "Changing ICC profile",
+        "ICC profile read",
+        "ICC profile not used",
+        "ICC profiles are not used",
+        "New HDR metadata needs a modeset",
+        "New HDR metadata set without a modeset",
+        "New HDR metadata refused without a modeset",
+        "New screen configuration invalid",
+        "Setting new mode",
+        "Initializing drm surface",
+        "Output does not come up with HDR signalling",
+        "Unable to change HDR state",
+        "Output does not come up with its ICC profile",
+        "Unable to go back to SDR signalling",
+        "Failed to submit rendering",
+        "Failed to set DPMS off",
+        "Failed to screencopy",
+        "Unable to write the HDR state",
+        "Unable to write hdr_outputs",
+        "HDR on a connector limited to less than 10 bits per channel",
+        "HDR on a scanout format with less than 10 bits per channel",
+        "cannot encode the cursor for the cursor plane",
+        "several displays with this id",
+        "moving HDR settings from the connector to the display",
+        "COSMIC_HDR_SIGNAL sets the signal of every HDR output",
+        "COSMIC_HDR_SIGNAL is neither",
+    ]
+    .into_iter()
+    .find(|label| message.starts_with(label))
+    .unwrap_or("details omitted");
+    let mut line = format!("{level} {target}: {event}");
+    for (field, label) in [("F_MAX_BPC", "max_bpc"), ("CODE_LINE", "line")] {
+        if let Some(value) = int_of(entry, field) {
+            let _ = write!(line, " {label}={value}");
+        }
+    }
+    Some(line)
 }
 
 /// Runs `command` with stdout and stderr captured; kills it after `timeout`.
@@ -158,12 +168,19 @@ pub fn journal_note(matches: &[&str], code: i32, stderr: &str) -> Option<String>
     if said.is_empty() && matches!(code, 0 | 1) {
         return None;
     }
-    let said: String = said.replace('\n', " ").chars().take(300).collect();
-    Some(
-        format!("journalctl {} (exit {code}): {said}", matches.join(" "))
-            .trim_end_matches([' ', ':'])
-            .to_owned(),
-    )
+    let note = if said.is_empty() {
+        ""
+    } else if said.contains("insufficient permissions") {
+        ": insufficient permissions"
+    } else if said.contains("No journal files") {
+        ": no journal files"
+    } else {
+        ": diagnostic omitted"
+    };
+    Some(format!(
+        "journalctl {} (exit {code}){note}",
+        matches.join(" ")
+    ))
 }
 
 /// This boot's journal entries matching `matches`, as JSON objects, and
@@ -171,7 +188,15 @@ pub fn journal_note(matches: &[&str], code: i32, stderr: &str) -> Option<String>
 fn journal(matches: &[&str]) -> io::Result<(Vec<Value>, Option<String>)> {
     let output = run(
         Command::new("journalctl")
-            .args(["-b", "--no-pager", "-o", "json"])
+            .args([
+                "-b",
+                "--no-pager",
+                "-o",
+                "json",
+                "-n",
+                "2000",
+                "--output-fields=TARGET,PRIORITY,MESSAGE,F_MAX_BPC,CODE_LINE",
+            ])
             .args(matches),
         Duration::from_secs(60),
     )?;
@@ -231,7 +256,7 @@ fn log_lines(limit: usize) -> io::Result<(Vec<String>, Vec<String>)> {
     let (kernel, note) = journal(&["-k", "-g", "Flip event timeout"])?;
     notes.extend(note);
     for entry in kernel {
-        entries.push((monotonic(&entry), kernel_line(&entry)));
+        entries.push((monotonic(&entry), "kernel: Flip event timeout".to_owned()));
     }
     // Stable: equal timestamps keep the order they were read in.
     entries.sort_by_key(|(time, _)| *time);
@@ -240,45 +265,22 @@ fn log_lines(limit: usize) -> io::Result<(Vec<String>, Vec<String>)> {
     Ok((lines[start..].to_vec(), notes))
 }
 
-/// Candidates for the binary that takes `--hdr-report`, in order. The running
-/// compositor's binary first (from its command line, since /proc/PID/exe may
-/// be unreadable), then the ones installed beside this binary.
-fn candidates(pid: Option<u32>) -> Vec<PathBuf> {
-    let mut list = Vec::new();
-    if let Some(pid) = pid {
-        list.push(PathBuf::from(format!("/proc/{pid}/exe")));
-        if let Ok(cmdline) = fs::read(format!("/proc/{pid}/cmdline")) {
-            let first = cmdline.split(|byte| *byte == 0).next().unwrap_or(&[]);
-            if let Ok(text) = std::str::from_utf8(first) {
-                let path = PathBuf::from(text);
-                if path.is_absolute() {
-                    list.push(path);
-                }
-            }
-        }
-    }
-    if let Some(dir) = own_dir() {
-        list.push(dir.join("cosmic-comp"));
-        list.push(
-            dir.join("..")
-                .join("lib")
-                .join("cosmic-hdr")
-                .join("cosmic-comp"),
-        );
-    }
-    list
-}
-
 fn own_dir() -> Option<PathBuf> {
     env::current_exe().ok()?.parent().map(Path::to_path_buf)
 }
 
 /// The first candidate that can be read and holds the marker. A candidate
 /// that fails the check is never run.
-fn find_binary(pid: Option<u32>) -> Option<PathBuf> {
-    candidates(pid)
-        .into_iter()
-        .find(|path| fs::read(path).is_ok_and(|contents| takes_report(&contents)))
+fn find_binary() -> Option<PathBuf> {
+    // Match install-files.sh. A saved PID or a process's command line
+    // must never choose the program that runs during a diagnostic.
+    let dir = own_dir()?;
+    [
+        dir.join("../lib/cosmic-hdr/cosmic-comp"),
+        dir.join("cosmic-comp"),
+    ]
+    .into_iter()
+    .find(|path| fs::read(path).is_ok_and(|contents| takes_report(&contents)))
 }
 
 fn exit_code(status: &ExitStatus) -> i32 {
@@ -288,34 +290,44 @@ fn exit_code(status: &ExitStatus) -> i32 {
         .unwrap_or(0)
 }
 
-/// The output of running `program` as the report shows it: stdout (or a
-/// note when it is empty), then stderr when there is any.
-fn output_parts(result: io::Result<Output>, program: &Path, args: &[&str]) -> Vec<String> {
-    let output = match result {
-        Ok(output) => output,
-        Err(err) => {
-            return vec![format!(
-                "cannot run {} {}: {err}",
-                program.display(),
-                args.join(" ")
-            )];
-        }
+/// Only accept a complete, marked report from the installed helper.
+fn hardware_section(result: io::Result<Output>) -> String {
+    let Ok(output) = result else {
+        return "cannot run cosmic-comp --hdr-report".to_owned();
     };
-    let stdout = String::from_utf8_lossy(&output.stdout)
-        .trim_end()
-        .to_owned();
-    let mut parts = vec![if stdout.is_empty() {
-        format!("(no output, exit {})", exit_code(&output.status))
-    } else {
-        stdout
-    }];
-    let stderr = String::from_utf8_lossy(&output.stderr)
-        .trim_end()
-        .to_owned();
-    if !stderr.trim().is_empty() {
-        parts.push(format!("stderr:\n{stderr}"));
+    if !output.status.success()
+        || output.stdout.split(|b| *b == b'\n').next() != Some(REPORT_MARKER)
+    {
+        return format!(
+            "hardware section omitted (exit {})",
+            exit_code(&output.status)
+        );
     }
-    parts
+    String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_owned()
+}
+
+/// The launcher's free text contains installation paths and package details.
+fn login_summary(result: io::Result<Output>) -> String {
+    let Ok(output) = result else {
+        return "cannot run start-cosmic-hdr --check".to_owned();
+    };
+    if !output.status.success() {
+        return format!("login check failed (exit {})", exit_code(&output.status));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let release = if text
+        .lines()
+        .any(|s| s.starts_with("stock COSMIC is the release"))
+    {
+        "matches"
+    } else if text.contains("is not the release the HDR build was made from") {
+        "differs"
+    } else {
+        "unknown"
+    };
+    format!("login check passed, stock release {release}")
 }
 
 /// The start-cosmic-hdr file beside this binary, when it is there and executable.
@@ -325,34 +337,79 @@ fn login_entry() -> Option<PathBuf> {
     (meta.is_file() && meta.permissions().mode() & 0o111 != 0).then_some(path)
 }
 
+/// Never include the raw files or parser errors, even for broken settings.
+/// Number unknown displays locally and name profiles by their presence only.
+fn config_section(
+    outputs: Result<settings::Outputs, String>,
+    profiles: Result<profile::Profiles, String>,
+    connected: &[String],
+    ids: &settings::Ids,
+) -> String {
+    let mut text = String::from("== hdr_outputs and icc_outputs (settings)\n");
+    if outputs.is_err() {
+        text.push_str("hdr_outputs unreadable\n");
+    }
+    if profiles.is_err() {
+        text.push_str("icc_outputs unreadable\n");
+    }
+    let outputs = outputs.unwrap_or_default();
+    let profiles = profiles.unwrap_or_default();
+    let keys: BTreeSet<_> = outputs.keys().chain(profiles.keys()).collect();
+    for (index, key) in keys.into_iter().enumerate() {
+        let _ = write!(text, "display {}", index + 1);
+        if let Some(name) = connected
+            .iter()
+            .find(|name| *name == key || ids.get(*name) == Some(key))
+        {
+            let _ = write!(text, " ({name})");
+        }
+        if let Some(config) = outputs.get(key) {
+            let _ = write!(
+                text,
+                " enabled={} brightness={} peak={} gamut={} force={}",
+                config.enabled,
+                config.sdr_brightness_nits,
+                config.peak_nits,
+                config.sdr_gamut_wideness,
+                config.force
+            );
+        }
+        if profiles.contains_key(key) {
+            text.push_str(" ICC configured");
+        }
+        text.push('\n');
+    }
+    text
+}
+
 /// The sections of the report, in order, as text.
-fn sections(pid: Option<u32>) -> Vec<String> {
+fn sections(state: Option<&cosmic_comp_config::HdrState>) -> Vec<String> {
     let mut parts = Vec::new();
-    match find_binary(pid) {
+    match find_binary() {
         Some(binary) => {
             let result = run(
                 Command::new(&binary).arg("--hdr-report"),
                 Duration::from_secs(60),
             );
-            parts.extend(output_parts(result, &binary, &["--hdr-report"]));
+            parts.push(hardware_section(result));
         }
-        None => parts.push("cosmic-comp HDR build not found; hardware section missing".to_owned()),
+        None => parts
+            .push("no compositor with redacted reports found; hardware section missing".to_owned()),
     }
 
-    for key in [settings::CONFIG_KEY, profile::CONFIG_KEY] {
-        let text = settings::key_file(key)
-            .and_then(|path| fs::read_to_string(path).ok())
-            .map(|text| text.trim_end().to_owned())
-            .unwrap_or_else(|| "none saved".to_owned());
-        parts.push(format!("== {key} (settings)\n{text}"));
-    }
+    parts.push(config_section(
+        settings::load(),
+        profile::load(),
+        &status::connected(),
+        &settings::ids(state),
+    ));
 
     if let Some(script) = login_entry() {
         let result = run(
             Command::new(&script).arg("--check"),
             Duration::from_secs(10),
         );
-        let body = output_parts(result, &script, &["--check"]).join("\n");
+        let body = login_summary(result);
         parts.push(format!("== login entry (start-cosmic-hdr --check)\n{body}"));
     }
 
@@ -425,10 +482,8 @@ pub fn hide_path(text: &str, path: &str) -> String {
 
 /// The script's `report`: writes the file and prints the closing note.
 pub fn report(path: &str) -> Result<(), String> {
-    let pid = settings::load_state()
-        .filter(|state| state.is_live())
-        .map(|state| state.pid);
-    let mut text = format!("{}\n", sections(pid).join("\n\n"));
+    let state = settings::load_state().filter(|state| state.is_live());
+    let mut text = format!("{}\n", sections(state.as_ref()).join("\n\n"));
     // Warnings can quote paths; the home directory names the user.
     if let Some(home) = env::var_os("HOME").and_then(|home| home.into_string().ok()) {
         let real = fs::canonicalize(&home)
@@ -458,23 +513,58 @@ mod tests {
         assert_eq!(journal_note(&["-k", "-g", "x"], 1, ""), None);
         assert_eq!(journal_note(&["_COMM=cosmic-comp"], 0, "\n"), None);
         assert_eq!(
-            journal_note(&["-k"], 0, "Hint: You are currently not seeing messages\nfrom the system.\n"),
-            Some(
-                "journalctl -k (exit 0): Hint: You are currently not seeing messages from the system."
-                    .to_owned()
-            )
+            journal_note(
+                &["-k"],
+                0,
+                "Hint: You are currently not seeing messages\nfrom the system.\n"
+            ),
+            Some("journalctl -k (exit 0): diagnostic omitted".to_owned())
         );
         assert_eq!(
-            journal_note(&["-k"], 1, "No journal files were opened due to insufficient permissions."),
-            Some(
-                "journalctl -k (exit 1): No journal files were opened due to insufficient permissions."
-                    .to_owned()
-            )
+            journal_note(
+                &["-k"],
+                1,
+                "No journal files were opened due to insufficient permissions."
+            ),
+            Some("journalctl -k (exit 1): insufficient permissions".to_owned())
         );
         assert_eq!(
             journal_note(&["-k"], -9, ""),
             Some("journalctl -k (exit -9)".to_owned())
         );
+    }
+
+    #[test]
+    fn diagnostic_helpers_cannot_add_raw_paths_or_unmarked_output() {
+        let reply = |text: &str| {
+            Ok(Output {
+                status: ExitStatus::from_raw(0),
+                stdout: text.as_bytes().to_owned(),
+                stderr: b"SECRET error".to_vec(),
+            })
+        };
+        let old = "cosmic-comp HDR report\nSECRET profile";
+        assert!(hardware_section(reply(old)).contains("omitted"));
+        let current = "cosmic-comp HDR report (redacted v2)\nknown fields";
+        assert_eq!(hardware_section(reply(current)), current);
+        let path = "COSMIC would start with /private/SECRET/cosmic-comp";
+        assert_eq!(
+            login_summary(reply(path)),
+            "login check passed, stock release unknown"
+        );
+    }
+
+    #[test]
+    fn report_omits_sensitive_values_even_with_a_broken_config() {
+        let config = config_section(
+            Err("invalid: SECRET".to_owned()),
+            Ok([("SECRET ID".to_owned(), "/private/SECRET.icc".to_owned())].into()),
+            &["DP-1".to_owned()],
+            &[("DP-1".to_owned(), "SECRET ID".to_owned())].into(),
+        );
+        assert!(config.contains("hdr_outputs unreadable"), "{config}");
+        assert!(config.contains("(DP-1) ICC configured"), "{config}");
+        assert!(!config.contains("SECRET"), "{config}");
     }
 
     #[test]
@@ -536,7 +626,10 @@ mod tests {
 
     #[test]
     fn takes_report_needs_the_marker() {
-        assert!(takes_report(b"\x7fELF...cosmic-comp HDR report...\0"));
+        assert!(takes_report(
+            b"\x7fELF...cosmic-comp HDR report (redacted v2)...\0"
+        ));
+        assert!(!takes_report(b"\x7fELF...cosmic-comp HDR report...\0"));
         assert!(!takes_report(b"a stock compositor with no such option"));
         assert!(!takes_report(b""));
     }
@@ -548,18 +641,19 @@ mod tests {
     }
 
     #[test]
-    fn compositor_line_keeps_hdr_info_with_sorted_fields() {
+    fn compositor_line_only_keeps_numeric_diagnostics() {
         let entry = json!({
             "TARGET": "cosmic_comp::hdr",
             "PRIORITY": "6",
-            "MESSAGE": "output changed",
-            "F_SIZE": "3",
-            "F_ALPHA": "1",
-            "UNRELATED": "x",
+            "MESSAGE": "ICC profile read: SECRET",
+            "F_MAX_BPC": "10",
+            "CODE_LINE": "514",
+            "F_PROFILE": "SECRET", "F_STATE": "SECRET",
+            "F_DESCRIPTION": "SECRET", "F_PATH": "/private/SECRET.icc",
         });
         assert_eq!(
             compositor_line(&entry),
-            Some("INFO cosmic_comp::hdr: output changed alpha=1 size=3".to_owned())
+            Some("INFO cosmic_comp::hdr: ICC profile read max_bpc=10 line=514".to_owned())
         );
     }
 
@@ -573,10 +667,7 @@ mod tests {
         });
         assert_eq!(
             compositor_line(&entry),
-            Some(
-                "WARN cosmic_comp::shell: something odd err=failed Caused by:     0: this"
-                    .to_owned()
-            )
+            Some("WARN compositor: details omitted".to_owned())
         );
     }
 
@@ -608,10 +699,10 @@ mod tests {
     }
 
     #[test]
-    fn compositor_line_cuts_long_messages() {
+    fn compositor_line_omits_arbitrary_free_text() {
         let long = "x".repeat(700);
         let entry = json!({"TARGET": "cosmic_comp::hdr", "PRIORITY": "6", "MESSAGE": long});
         let line = compositor_line(&entry).unwrap_or_default();
-        assert_eq!(line.len(), "INFO cosmic_comp::hdr: ".len() + 600);
+        assert_eq!(line, "INFO cosmic_comp::hdr: details omitted");
     }
 }
