@@ -14,10 +14,8 @@
 # For each fork, everything it changes against its upstream commit
 # (packaging/upstream) is merged onto the new upstream commit in git's
 # object store only (git merge-tree). The report names the files that
-# conflict. Cargo.toml and Cargo.lock of cosmic-comp are counted
-# separately: the fork replaces the smithay pin there with a path, so they
-# conflict whenever upstream moves that pin, and are redone by hand in a
-# minute.
+# conflict. Only a verified move of cosmic-comp's smithay pin is
+# resolved automatically, using the same check as rebase.sh.
 #
 # What it does write: the fetched upstream commits (and the tag, when REF is
 # one) into the three clones.
@@ -32,7 +30,7 @@ fail() {
     exit 2
 }
 
-[ $# -le 1 ] || { sed -n '3,26p' "$0" >&2; exit 2; }
+[ $# -le 1 ] || { sed -n '3,24p' "$0" >&2; exit 2; }
 REF=${1:-}
 
 # directory branch url commit name, one fork per line
@@ -63,9 +61,20 @@ fetch() {
     git -C "$ROOT/$1" rev-parse 'FETCH_HEAD^{commit}'
 }
 
+. "$ROOT/packaging/merge-pin.sh"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 STATUS=0
+
+only_pin_conflicts() {
+    [ -s "$WORK/files" ] || return 1
+    while IFS= read -r file; do
+        case $file in
+            Cargo.toml | Cargo.lock) merge_pin "$file" "$base:" HEAD: "$new:" >/dev/null || return 1 ;;
+            *) return 1 ;;
+        esac
+    done < "$WORK/files"
+}
 
 # try DIRECTORY NEW-COMMIT ITS-NAME
 try() {
@@ -97,8 +106,8 @@ try() {
         *) fail "git merge-tree failed in $dir" ;;
     esac
     # First line: the tree. Then the files with a conflict.
-    sed 1d "$WORK/out" | grep -v '^$' > "$WORK/files" || true
-    if [ "$dir" = cosmic-comp ] && ! grep -q -v -x -e Cargo.toml -e Cargo.lock "$WORK/files"; then
+    sed -e 1d -e '/^$/d' "$WORK/out" > "$WORK/files"
+    if [ "$dir" = cosmic-comp ] && only_pin_conflicts; then
         echo "$dir: applies to $name except for the smithay pin ($count upstream commits after $was):"
         sed 's/^/    /' "$WORK/files"
         return 0

@@ -32,7 +32,11 @@ permissions:
   contents: read
 
 jobs:
+  integration:
+    uses: ./.github/workflows/integration.yml
+
   arch:
+    needs: integration
     runs-on: ubuntu-latest
     # a hung build must not eat the account's minutes
     timeout-minutes: 150
@@ -43,9 +47,12 @@ jobs:
         with:
           fetch-depth: 0
       - name: The four commits
+        env:
+          COSMIC_HDR_COMPONENTS: ${{ needs.integration.outputs.components }}
         run: |
           git config --system --add safe.directory '*'
           git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          test -n "$COSMIC_HDR_COMPONENTS"
           sh packaging/ci/commits.sh >> "$GITHUB_ENV"
       - name: makepkg
         run: |
@@ -69,6 +76,7 @@ jobs:
   # Pop!_OS has no container image: Ubuntu 24.04 with Pop's repository on top
   # (tools/distro/pop-repo.sh), which brings the Rust that COSMIC 1.12 needs.
   debian:
+    needs: integration
     runs-on: ubuntu-latest
     # a hung build must not eat the account's minutes
     timeout-minutes: 150
@@ -87,9 +95,12 @@ jobs:
           sh tools/distro/pop-repo.sh
           apt-get install -y --no-install-recommends build-essential devscripts equivs
       - name: The four commits
+        env:
+          COSMIC_HDR_COMPONENTS: ${{ needs.integration.outputs.components }}
         run: |
           git config --system --add safe.directory '*'
           git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          test -n "$COSMIC_HDR_COMPONENTS"
           sh packaging/ci/commits.sh >> "$GITHUB_ENV"
       - name: dpkg-buildpackage
         run: |
@@ -107,6 +118,7 @@ jobs:
           if-no-files-found: error
 
   fedora:
+    needs: integration
     runs-on: ubuntu-latest
     # a hung build must not eat the account's minutes
     timeout-minutes: 150
@@ -117,9 +129,12 @@ jobs:
         with:
           fetch-depth: 0
       - name: The four commits
+        env:
+          COSMIC_HDR_COMPONENTS: ${{ needs.integration.outputs.components }}
         run: |
           git config --system --add safe.directory '*'
           git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          test -n "$COSMIC_HDR_COMPONENTS"
           sh packaging/ci/commits.sh >> "$GITHUB_ENV"
       - name: rpmbuild
         run: |

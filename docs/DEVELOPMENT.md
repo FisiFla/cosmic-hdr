@@ -9,11 +9,14 @@
 | `smithay/` | `Smithay/smithay` `840be4e` | colour state in atomic commits; matrix and range hints for the import of YCbCr dmabufs |
 | `cosmic-settings/` | `pop-os/cosmic-settings` `master@8ae4259` | the HDR controls on the Displays page |
 
-Every build expects the three forks inside this tree, under those names:
-`cosmic-comp/Cargo.toml` patches smithay to `path = "../smithay"`.
-`packaging/fetch-sources.sh` checks them out; for now they are branches
-(`comp/hdr`, `smithay/hdr`, `settings/hdr`) of this repository. Release tags
-are in the [public repository](https://github.com/FisiFla/cosmic-hdr).
+Keep all three component directories together. The compositor uses the
+sibling Smithay checkout and the cryoglyph patch in
+`../cosmic-settings/third-party/`. Settings also carries a cosmic-mime-apps
+patch. See `cosmic-settings/third-party/README.md` for the upstream commits,
+licenses and when to remove the patches. Update both workspace lockfiles
+when changing the shared patch. The three branches are `comp/hdr`,
+`smithay/hdr` and `settings/hdr` in the
+[public repository](https://github.com/FisiFla/cosmic-hdr).
 
 New code lives in files of its own wherever it can, with small hooks in the
 upstream files, so that a rebase onto the next COSMIC release stays cheap.
@@ -46,26 +49,30 @@ commit id matters.
 
 ## Tests
 
-Without a display:
+Run these from the top of the assembled source tree. The first two work
+without a display. For the Mesa tests install EGL and llvmpipe (on Debian,
+`libegl1-mesa-dev` and `libgl1-mesa-dri`). The full build environment is
+listed in [the integration workflow](../.github/workflows/integration.yml).
 
 ```sh
-cd cosmic-comp
-cargo test -p cosmic-comp-color      # colour maths, EDID parsing, shaders and imports on the GPUs
-cargo test -p cosmic-comp-config     # the settings and state types
-cargo test -p cosmic-hdr             # the command
-cargo test --lib hdr                 # the compositor's HDR state handling
-cargo test --lib icc                 # ... and its reading of ICC profiles
-(cd ../cosmic-settings && cargo test -p cosmic-settings hdr)
-(cd ../cosmic-settings && cargo test -p cosmic-hdr-applet)   # not run by the package builds
+sh packaging/ci/test-hdr.sh cpu   # tools, compositor, colour, config, CLI, Smithay, Settings and applet
+sh packaging/ci/test-hdr.sh mesa  # surfaceless shader comparisons on llvmpipe
+sh packaging/ci/test-hdr.sh gpu   # real render nodes and NV12 import, requires hardware
 ```
 
-The colour crate's shader and import tests run on every render node they
-can open and skip, with a line saying so, where there is none
-(`HDR_TESTS_REQUIRE_GPU=1` turns that into a failure, `HDR_TESTS_VERBOSE=1`
-prints what was read back). `tests/yuv_import.rs` is the one that tells what
-a driver does with the matrix and range of a YCbCr buffer; drivers known to
-ignore the range are listed in it (`RANGE_HINT_IGNORED`), and it fails when
-one of them stops ignoring it, so that the list and the README follow.
+Plain `cargo test` lists the hardware and EGL cases as ignored. The last two
+commands explicitly include the required cases and fail when their backend
+is missing. Numerical comparisons use nearest sampling to isolate the
+shader. A separate round-trip check exercises linear filtering.
+`HDR_TESTS_VERBOSE=1` prints the readback. The GPU run also checks the
+matrix and range of a YCbCr buffer. Drivers known to ignore the range are
+listed in `tests/yuv_import.rs` under `RANGE_HINT_IGNORED`. The test fails
+when one of them starts applying the hint so the list can be updated.
+
+Pushes and pull requests for each of the four branches run the CPU and Mesa
+checks. A component change is tested with the other development branches.
+The packages workflow passes the tested commits to each package builder.
+A tag build resolves the matching set of four release tags.
 
 `tests/icc_profiles.rs` holds the ICC reader against LittleCMS.
 `tests/data/icc/make.py` writes the test profiles and, with `--reference`,
@@ -94,6 +101,10 @@ switches back. It takes over the displays for the length of the run, needs
 passwordless sudo, and refuses to run while the display under test is in
 standby. `tools/kms-state.py` reads back what the kernel is sending to each
 connector; that, and frame captures, are what the steps scripts compare.
+`tools/vt-steps-dpms.sh` checks kernel power state before, during and
+after HDR and ICC changes. Set `VT_TEST_DRIVER` for the debugfs driver
+(default `nvidia-drm`). Set `VT_OTHER_OUTPUT` to also change the other
+display while the test output sleeps.
 `tools/vt-steps-capture.sh` is the one for captures themselves: grey bars
 up to 1000 cd/m² (`tools/capture-bars.py`) must come out rolled off into
 the SDR range, and an SDR pattern before and after them as it is. Steps
@@ -186,10 +197,13 @@ virtual display has no HDR. For that, `tools/distro/gpu.sh` lends the VM the
 host's graphics card (`sudo tools/distro/gpu.sh run tools/distro/vm.sh arch
 gpu`): the guest then drives the real displays, and what it programs and
 captures is checked as on the host (Arch and Pop!_OS guests so far, NVIDIA
-only). That needs the IOMMU switched on, ends
-the desktop session of the host for the length of the run, and gives the
-card back on any exit and after a time limit; read the header of `gpu.sh`
-before the first run.
+only). Enable the IOMMU, save your work and log out first. Run
+`tools/distro/gpu.sh check` over SSH to check the selected card (`GPU`,
+default `0000:01:00.0`). The helper stops the configured display manager
+and refuses to detach a busy card. Its recovery timer stops only the test
+scope and returns the card to the host. A failed restore leaves the state
+in `/run/cosmic-hdr-gpu` for `sudo tools/distro/gpu.sh restore` to retry.
+Read the header of `gpu.sh` before the first run.
 
 A package built with a machine's own compiler flags (`-march=native`,
 `target-cpu=native`) only runs on that kind of machine. Packages for other
@@ -210,11 +224,13 @@ object store only: no branch and no working tree changes. It does not
 build anything, so "applies" means that the text fits, not that it
 compiles. `.github/workflows/upstream.yml` runs it weekly.
 
-`packaging/rebase.sh [REF]` does the move: it merges the new upstream into
-the three forks (smithay first, onto the commit upstream cosmic-comp pins),
-redoes cosmic-comp's smithay pin and `Cargo.lock` by itself, and writes the
-new bases into `packaging/upstream`. At any other conflict it stops and
-names the files; resolve, commit the merge, run it again. It merges and
+`packaging/rebase.sh [REF]` merges the new upstream into the three forks
+(smithay first, onto the commit upstream cosmic-comp pins) and writes the
+new bases into `packaging/upstream`. Both scripts use the same check to
+recognise a change confined to the smithay pin in cosmic-comp's Cargo files.
+The merge keeps the local path and checks the resulting lockfile with Cargo.
+At any other conflict it stops and names the files. Resolve the conflicts,
+commit the merge and run it again. It merges and
 never rewrites history, pushes nothing, and commits nothing in this tree.
 After it: the version in its four places, a build, the tests, and a look
 at the session before a release.

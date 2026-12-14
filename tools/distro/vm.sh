@@ -32,7 +32,7 @@
 #
 #   VM_MEM (6G), VM_CPUS (8), VM_RES (1920x1080)
 #   VM_UEFI=1   boot with UEFI firmware (always with the card)
-#   VM_GPU      the card for `gpu` (default 0000:01:00.0)
+#   VM_GPU      the card selected by gpu.sh (default 0000:01:00.0)
 set -u
 HERE="$(dirname "$(readlink -f "$0")")"
 ROOT="$(dirname "$(dirname "$HERE")")"
@@ -60,7 +60,7 @@ SSHOPT=(-i "$W/key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile
 say() { echo "== $*" >&2; }
 guest() { ssh "${SSHOPT[@]}" tester@127.0.0.1 "$@"; }
 # a script on stdin, as root in the guest
-groot() { ssh "${SSHOPT[@]}" tester@127.0.0.1 'sudo sh -s' -- "$@"; }
+groot() { ssh "${SSHOPT[@]}" tester@127.0.0.1 'sudo sh -s'; }
 qmp() { python3 -B "$HERE/qmp.py" "$QMP" "$@"; }
 shot() { sleep "${2:-0}"; qmp screendump "$D/$1.png" && say "picture $D/$1.png"; }
 running() { [ -f "$D/pid" ] && kill -0 "$(cat "$D/pid")" 2>/dev/null; }
@@ -70,6 +70,7 @@ stop_vm() {
     guest sudo systemctl poweroff > /dev/null 2>&1
     for _ in $(seq 1 60); do running || break; sleep 1; done
     running && { qmp quit > /dev/null 2>&1; sleep 1; }
+    if running; then say "the $name VM did not stop"; return 1; fi
     rm -f "$D/pid"
 }
 
@@ -198,38 +199,57 @@ EOF
 # and not in the VM: the guest has no picture library. 200 and 700 are the
 # SDR brightness and the peak vm-guest.sh sets.
 gpu_check() {
+    local file ok failed rc
     G="$D/gpu"
     T="$ROOT/work/vt/capture"
     {
-        cat "$G/guest.txt"
-        if [ -f "$G/sdr.ppm" ]; then
-            out=$(python3 "$ROOT/tools/patches.py" compare "$T/patches.png" "$G/sdr.ppm" 2>&1 | tail -n 1)
-            case $out in "40/40 patches match"*) echo "ok   the SDR capture is the pattern: $out" ;;
+        cat "$G/guest.txt" || return 1
+        echo
+        grep -aq '^ok ' "$G/guest.txt" || echo "FAIL no successful guest checks"
+        for file in sdr.ppm pq.ppm default.ppm bars.ppm after.ppm pq.trace default.trace bars.trace after.trace; do
+            [ -s "$G/$file" ] || echo "FAIL missing $file"
+        done
+        if [ -s "$G/sdr.ppm" ]; then
+            out=$(python3 "$ROOT/tools/patches.py" compare "$T/patches.png" "$G/sdr.ppm" 2>&1)
+            rc=$?
+            out=$(echo "$out" | tail -n 1)
+            case $rc:$out in 0:"40/40 patches match"*) echo "ok   the SDR capture is the pattern: $out" ;;
                 *) echo "FAIL the SDR capture is not the pattern: $out" ;; esac
             # a capture with HDR content on the display is rolled off as a
             # whole: the SDR capture is put through the same before comparing
             for other in pq default after; do
-                [ "$other" = after ] || grep -a -q 'set_tf_named(11)' "$G/$other.trace" ||
-                    { echo "--   $other: not an HDR surface (the guest's mpv does not speak the colour protocol), not compared"; continue; }
+                if [ "$other" != after ] && ! grep -a -q 'set_tf_named(11)' "$G/$other.trace"; then
+                    if [ "$other" = pq ]; then
+                        echo "FAIL the forced PQ test did not present a PQ surface"
+                    else
+                        echo "--   default: mpv chose SDR, skipping the optional HDR comparison"
+                    fi
+                    continue
+                fi
                 out=$(python3 "$ROOT/tools/patches.py" compare "$G/sdr.ppm" "$G/$other.ppm" --rolled 200 700 "$G/$other.trace" 2>&1)
+                rc=$?
                 how=$(echo "$out" | head -n 1)
                 out=$(echo "$out" | tail -n 1)
-                case $out in "40/40 patches match"*) echo "ok   $other shows the colours of sdr ($how): $out" ;;
+                case $rc:$out in 0:"40/40 patches match"*) echo "ok   $other shows the colours of sdr ($how): $out" ;;
                     *) echo "FAIL $other does not show the colours of sdr ($how): $out" ;; esac
             done
             if grep -a -q 'set_tf_named(11)' "$G/bars.trace"; then
                 cll=$(grep -a -o 'set_max_cll([0-9]*)' "$G/bars.trace" | head -n 1 | tr -dc 0-9)
                 out=$(python3 "$ROOT/tools/capture-bars.py" check "$G/bars.ppm" 200 700 ${cll:+$cll} 2>&1)
+                rc=$?
                 echo "$out" | sed 's/^/   /'
-                case $out in *"12/12 as expected"*) echo "ok   HDR bars: the capture is rolled off as computed" ;;
+                case $rc:$out in 0:*"12/12 as expected"*) echo "ok   HDR bars: the capture is rolled off as computed" ;;
                     *) echo "FAIL HDR bars" ;; esac
             else
-                echo "--   bars: not an HDR surface, not compared"
+                echo "FAIL the HDR bars test did not present a PQ surface"
             fi
         fi
-    } > "$D/gpu-result.txt" 2>&1
-    echo "== $(grep -c '^ok ' "$D/gpu-result.txt") ok, $(grep -c '^FAIL ' "$D/gpu-result.txt") failed" >> "$D/gpu-result.txt"
-    grep -E '^(==|FAIL)' "$D/gpu-result.txt"
+    } > "$D/gpu-result.txt" 2>&1 || return 1
+    ok=$(grep -ac '^ok ' "$D/gpu-result.txt")
+    failed=$(grep -ac '^FAIL ' "$D/gpu-result.txt")
+    echo "== $ok ok, $failed failed" >> "$D/gpu-result.txt" || return 1
+    grep -aE '^(==|FAIL)' "$D/gpu-result.txt" || return 1
+    [ "$ok" -gt 0 ] && [ "$failed" -eq 0 ]
 }
 
 install_cmd() {
@@ -376,19 +396,20 @@ EOF
         ;;
     gpu)
         # as root, inside `gpu.sh run`: the card is with vfio-pci
-        [ "$(id -u)" = 0 ] || { echo "vm.sh: sudo tools/distro/gpu.sh run $(readlink -f "$0") $name gpu"; exit 1; }
+        [ "$(id -u)" = 0 ] && [ -n "${VM_GPU:-}" ] ||
+            { echo "vm.sh: sudo tools/distro/gpu.sh run $(readlink -f "$0") $name gpu"; exit 1; }
         [ -f "$D/nvidia.qcow2" ] || { echo "vm.sh: run vm.sh $name nvidia <package> first"; exit 1; }
-        owner=$(stat -c %U:%G "$ROOT")
+        owner=$(stat -c %U:%G "$ROOT") || exit 1
         G="$D/gpu"
         R="$G/guest.txt"
         T="$ROOT/work/vt/capture"
         [ -f "$T/patches.png" ] && [ -f "$T/bars.mp4" ] || { echo "vm.sh: no test pictures in $T (tools/vt-steps-capture.sh makes them)"; exit 1; }
-        stop_vm
-        rm -rf "$D/run.qcow2" "$G"
-        mkdir -p "$G"
+        running && { echo "vm.sh: the $name VM is already running"; exit 1; }
+        rm -rf "$D/run.qcow2" "$G" || exit 1
+        mkdir -p "$G" || exit 1
         qemu-img create -q -f qcow2 -b "$D/nvidia.qcow2" -F qcow2 "$D/run.qcow2" || exit 1
         echo "== $name with the host's graphics card, $(date '+%F %T')" > "$R"
-        GPU_IN="${VM_GPU:-0000:01:00.0}" start_vm "$D/run.qcow2"
+        GPU_IN="$VM_GPU" start_vm "$D/run.qcow2"
         if wait_ssh 120; then
             echo "== $(guest 'grep PRETTY_NAME= /etc/os-release | cut -d= -f2'), kernel $(guest uname -r)" >> "$R"
             guest 'mkdir -p /tmp/gt/tools/shot/target/debug'
@@ -398,16 +419,19 @@ EOF
                 "${s[@]}" "$ROOT/tools/shot/target/debug/shot" tester@127.0.0.1:/tmp/gt/tools/shot/target/debug/ ||
                 echo "FAIL copying the tools into the VM" >> "$R"
             g() { guest "sudo NAME=$name sh /tmp/gt/vm-guest.sh $*" >> "$R" 2>&1; }
-            g session hdr
-            g gpu
-            "${s[@]}" 'tester@127.0.0.1:/tmp/gt/out/*' "$G/" 2>> "$R"
+            g session hdr || echo "FAIL starting the guest session" >> "$R"
+            g gpu || echo "FAIL running guest GPU checks" >> "$R"
+            "${s[@]}" 'tester@127.0.0.1:/tmp/gt/out/*' "$G/" 2>> "$R" ||
+                echo "FAIL fetching the captures" >> "$R"
             guest 'sudo journalctl -b --no-pager' > "$G/journal.txt" 2>&1
         else
             echo "FAIL the VM did not come up with the card (see $D/serial.log)" >> "$R"
         fi
-        stop_vm
-        gpu_check
-        chown -R "$owner" "$D"
+        stop_vm || echo "FAIL stopping the VM" >> "$R"
+        result=0
+        gpu_check || result=$?
+        chown -R "$owner" "$D" || exit 1
+        exit "$result"
         ;;
     gpu-check)
         [ -f "$D/gpu/guest.txt" ] || { echo "vm.sh: no captures of a gpu run in $D/gpu"; exit 1; }

@@ -16,7 +16,8 @@ entry beside stock COSMIC.
 
 This is an independent fork. The packaged release is based on COSMIC 1.12.0.
 The [development branches](docs/DEVELOPMENT.md#the-four-trees) include newer
-upstream changes.
+upstream changes and the fixes marked below. The published v1.12.0+hdr1
+packages predate these fixes.
 
 ## What it needs
 
@@ -208,6 +209,11 @@ cosmic-hdr report [FILE]        write a report (default cosmic-hdr-report.txt)
 cosmic-hdr help
 ```
 
+On the development branches, if two GPUs both have a port called `DP-1`,
+use the full name printed by `cosmic-hdr`, such as `card1-DP-1`. Profile
+changes use the display ID from a running compositor. Outside the HDR
+session they apply to the connector and leave saved display IDs alone.
+
 `cosmic-hdr calibrate` shows a white square with a second square inside it.
 Left and right change the inner square's level; go up until the inner
 square can just no longer be told from the outer one, then press Enter. That
@@ -218,7 +224,9 @@ HDR game mode with HGiG) — otherwise the display compresses the highlights
 itself and the squares differ at every level. It does not work for a
 display driven with HLG (`cosmic-hdr` says "HLG" for it): there the peak
 changes every level, not only the brightest; set it with
-`cosmic-hdr peak N`.
+`cosmic-hdr peak N`. With the published package, run only one calibration
+at a time and avoid editing the peak until it ends. The development CLI
+locks the display during calibration and preserves a new peak set elsewhere.
 
 `cosmic-hdr run` starts a program with what it needs to put out HDR: the
 three variables below for a game through Proton, `--hdr-enabled` for
@@ -294,25 +302,24 @@ not, why not.
 cosmic-hdr report
 ```
 
-writes `cosmic-hdr-report.txt`: the driver and kernel, what each connector
-offers, what each display announces, the settings, what the login entry
-would start, what the compositor reports, and its log lines of this boot.
-Display serial numbers are removed, with them the free text and the vendor
-data in a display's EDID that is not known to be harmless, and your home
-directory is written as `~`. Read it before you post it anywhere. Reports go
-to the [issues](https://github.com/FisiFla/cosmic-hdr/issues) of this
-repository; the form there asks for this file.
+writes `cosmic-hdr-report.txt` with hardware and session diagnostics.
+**Read the file before sharing it.** In v1.12.0+hdr1, paths, profile
+descriptions, log messages and incomplete EDIDs can reveal identifiers.
+The development CLI omits profile names and paths, limits journal entries
+to known events and fields, and skips the hardware section if the installed
+compositor lacks the updated redaction code. Display models can still
+appear. You can attach a reviewed report to an
+[issue](https://github.com/FisiFla/cosmic-hdr/issues).
 
 It works from any session, stock COSMIC and other desktops included.
 
 ## Known limits
 
-- Screenshots and screen recordings work, and what they give is an SDR
-  picture, not an HDR file. While something HDR is on a
-  display, a capture of that display is squeezed into the SDR range as a
-  whole: highlights keep their detail, and the bright parts of everything
-  else come out a little darker than they would without it (white as a
-  light grey). A recording changes brightness once when HDR content
+- Screenshots and screen recordings are SDR. The compositor compresses
+  the brightness of the whole display to fit. Bright parts of the desktop
+  can look darker, and the brightest highlights can round to the same white.
+  The development compositor also applies this conversion to scRGB content
+  without a declared peak. A recording changes brightness once when HDR content
   appears or goes. COSMIC's screenshot and screencast programs take 8-bit
   pictures only, and the capture protocol has no way yet to say what
   colours a picture is in.

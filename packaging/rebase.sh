@@ -16,8 +16,8 @@
 # What it does by itself:
 #   - the merges that git can make;
 #   - in cosmic-comp, what comes up whenever upstream moves its smithay pin
-#     or its dependencies: Cargo.toml keeps the fork's path to ../smithay, and
-#     Cargo.lock is upstream's with what the fork adds, written by cargo
+#     in Cargo.toml or Cargo.lock: keep the fork's path to ../smithay, and
+#     check the merged lockfile with cargo
 #     (`cargo update --workspace`, which asks the crates.io index);
 #   - packaging/upstream, once all three forks are on the new base.
 #
@@ -123,41 +123,12 @@ stop() { # stop DIRECTORY
     exit 1
 }
 
-# cosmic-comp's Cargo.toml, when the one conflict in it is the smithay pin:
-# upstream's side of it, with the pin replaced by the fork's path again.
-# Fails, changing nothing, when the conflict is anything else.
-pin_to_path() {
-    comp_dir=$ROOT/cosmic-comp
-    for stage in 1 2 3; do
-        git -C "$comp_dir" show ":$stage:Cargo.toml" > "$WORK/toml.$stage" 2>/dev/null || return 1
-    done
-    hunks=0
-    git merge-file -p "$WORK/toml.2" "$WORK/toml.1" "$WORK/toml.3" > "$WORK/toml.marked" 2>/dev/null ||
-        hunks=$?
-    [ "$hunks" -eq 1 ] || return 1
-    # Both sides of that conflict are about smithay's line and nothing else.
-    sed -n '/^<<<<<<< /,/^>>>>>>> /p' "$WORK/toml.marked" |
-        grep -v -e '^<<<<<<< ' -e '^||||||| ' -e '^=======$' -e '^>>>>>>> ' > "$WORK/toml.hunk"
-    [ -s "$WORK/toml.hunk" ] || return 1
-    ! grep -q -v '^smithay *= *{' "$WORK/toml.hunk" || return 1
-    git merge-file -p --theirs "$WORK/toml.2" "$WORK/toml.1" "$WORK/toml.3" > "$WORK/toml.theirs" || return 1
-    ours=$(grep '^smithay *= *{' "$WORK/toml.2") || return 1
-    [ "$(printf '%s\n' "$ours" | wc -l)" -eq 1 ] || return 1
-    awk -v ours="$ours" '/^smithay *= *\{/ { print ours; next } { print }' \
-        "$WORK/toml.theirs" > "$WORK/toml.new"
-    [ "$(grep -c '^smithay *= *{' "$WORK/toml.new")" -eq 1 ] || return 1
-    cp "$WORK/toml.new" "$comp_dir/Cargo.toml"
-    git -C "$comp_dir" add Cargo.toml
-}
+. "$ROOT/packaging/merge-pin.sh"
 
-# cosmic-comp's Cargo.lock: upstream's, and cargo adds what the fork needs.
-lock_from_upstream() {
-    comp_dir=$ROOT/cosmic-comp
-    command -v cargo >/dev/null 2>&1 || return 1
-    git -C "$comp_dir" show ":3:Cargo.lock" > "$WORK/lock" || return 1
-    cp "$WORK/lock" "$comp_dir/Cargo.lock"
-    (cd "$comp_dir" && cargo update -q --workspace) || return 1
-    git -C "$comp_dir" add Cargo.lock
+# Resolve the same single-hunk pin conflicts as the upstream monitor.
+resolve_pin() {
+    merge_pin "$1" :1: :2: :3: > "$WORK/merged" || return 1
+    cp "$WORK/merged" "$ROOT/cosmic-comp/$1"
 }
 
 # merge DIRECTORY NEW-COMMIT ITS-NAME
@@ -178,28 +149,21 @@ merge() {
         echo "rebase.sh: git merge failed in $dir" >&2
         exit 1
     }
-    # cosmic-comp's two cargo files are done here, also when other files
-    # are left to a person.
     cargo_note=
     if [ "$dir" = cosmic-comp ]; then
         git -C "$ROOT/$dir" diff --name-only --diff-filter=U > "$WORK/files"
-        if grep -q -x Cargo.toml "$WORK/files"; then
-            pin_to_path || echo "$dir: the conflict in Cargo.toml is more than the smithay pin"
-        fi
-        if ! git -C "$ROOT/$dir" diff --name-only --diff-filter=U | grep -q -x Cargo.toml; then
-            if grep -q -x Cargo.lock "$WORK/files"; then
-                lock_from_upstream ||
-                    echo "$dir: cargo could not complete upstream's Cargo.lock (see above)"
-                cargo_note='; the smithay pin and Cargo.lock were redone'
-            elif grep -q -x Cargo.toml "$WORK/files"; then
-                # merged as text; cargo has the last word on what it must hold
-                if (cd "$ROOT/$dir" && cargo update -q --workspace); then
-                    git -C "$ROOT/$dir" add Cargo.lock
-                else
-                    echo "$dir: cargo does not accept the merged Cargo.lock (see above)"
-                fi
+        for file in Cargo.toml Cargo.lock; do
+            if grep -qx "$file" "$WORK/files"; then
+                resolve_pin "$file" || stop "$dir"
                 cargo_note='; the smithay pin was redone'
             fi
+        done
+        if [ -n "$cargo_note" ]; then
+            (cd "$ROOT/$dir" && cargo update -q --workspace) || {
+                echo "$dir: cargo did not accept the merged Cargo.lock" >&2
+                stop "$dir"
+            }
+            git -C "$ROOT/$dir" add Cargo.toml Cargo.lock
         fi
     fi
     if [ -n "$(git -C "$ROOT/$dir" diff --name-only --diff-filter=U)" ]; then

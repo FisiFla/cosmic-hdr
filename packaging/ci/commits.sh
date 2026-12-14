@@ -34,11 +34,26 @@ case $REF in
         ;;
     *)
         top=$(commit HEAD)
-        comp=$(commit origin/comp/hdr)
-        smithay=$(commit origin/smithay/hdr)
-        settings=$(commit origin/settings/hdr)
+        # A manual package build must use the revisions just tested, even
+        # if a component branch has moved while the tests were running.
+        if [ -n "${COSMIC_HDR_COMPONENTS:-}" ]; then
+            set -f
+            # shellcheck disable=SC2086
+            set -- $COSMIC_HDR_COMPONENTS
+            [ "$#" -eq 3 ] || fail "expected three tested commits"
+            comp=$(commit "$1")
+            smithay=$(commit "$2")
+            settings=$(commit "$3")
+        else
+            comp=$(commit origin/comp/hdr)
+            smithay=$(commit origin/smithay/hdr)
+            settings=$(commit origin/settings/hdr)
+        fi
         ;;
 esac
+if [ -n "${COSMIC_HDR_COMPONENTS:-}" ]; then
+    [ "$comp $smithay $settings" = "$COSMIC_HDR_COMPONENTS" ] || fail "tested commits do not match"
+fi
 echo "COSMIC_HDR_VERSION=$VERSION"
 echo "COSMIC_HDR_REPO=file://$ROOT"
 echo "COSMIC_HDR_TOP=$top"

@@ -3,6 +3,7 @@
 
   sudo kms-state.py [driver]        driver defaults to nvidia-drm
   sudo kms-state.py --planes [driver]   the planes in use instead
+  sudo kms-state.py --power OUTPUT [driver]   0 or 1 for one connector
 
 Reads the atomic state from debugfs (mode, scanout format, Colorspace) and
 the HDR_OUTPUT_METADATA blob through `modetest -c`, and which of the CRTC's
@@ -44,6 +45,27 @@ def sections(text):
         if pair:
             out[-1][2].setdefault(pair.group(1), pair.group(2).strip())
     return out
+
+
+def output_power(output, driver):
+    """Use the exact DRM minor for qualified connectors, even on like cards."""
+    card = re.fullmatch(r"card([0-9]+)-(.+)", output)
+    if card:
+        output = card[2]
+        with open(f"/sys/kernel/debug/dri/{card[1]}/state") as state:
+            parts = sections(state.read())
+    else:
+        parts = sections(debugfs_state(driver))
+    for kind, name, fields in parts:
+        if kind != "connector" or name != output:
+            continue
+        crtc = fields.get("crtc")
+        if crtc == "(null)":
+            return "0"
+        for obj, label, props in parts:
+            if obj == "crtc" and label == crtc and props.get("active") in ("0", "1"):
+                return props["active"]
+    sys.exit(f"cannot determine power state for {output}")
 
 
 def metadata_blobs(driver):
@@ -116,6 +138,11 @@ def planes(driver):
 
 
 def main():
+    if sys.argv[1:2] == ["--power"]:
+        if len(sys.argv) not in (3, 4):
+            sys.exit("usage: kms-state.py --power OUTPUT [driver]")
+        print(output_power(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else "nvidia-drm"))
+        return
     if "--planes" in sys.argv:
         sys.argv.remove("--planes")
         return planes(sys.argv[1] if len(sys.argv) > 1 else "nvidia-drm")

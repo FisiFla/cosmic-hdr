@@ -48,7 +48,7 @@ if [ -z "$VT_TEST_ASLEEP_OK" ]; then
     [ $? -ne 1 ] || { echo "not running: the display on $OUTPUT is switched off"; exit 3; }
 fi
 
-rm -rf "$BOX/config" "$BOX/state" "$BOX/cache" "$BOX/bin"
+rm -rf "${BOX:?}/config" "${BOX:?}/state" "${BOX:?}/cache" "${BOX:?}/bin"
 mkdir -p "$BOX/bin" "$BOX/config" "$BOX/state/cosmic-comp" "$BOX/cache"
 rm -f "$BOX/socket" "$BOX/pid" "$BOX/stop" "$BOX/result.txt" "$BOX/comp.log"
 printf '#!/bin/sh\nexit 0\n' > "$BOX/bin/systemctl"
@@ -89,7 +89,7 @@ sudo systemd-run --quiet --collect --unit=hdr-vt-test \
     ${COSMIC_HDR_SIGNAL:+-E COSMIC_HDR_SIGNAL="$COSMIC_HDR_SIGNAL"} \
     "$(readlink -f "${VT_TEST_INNER:-$ROOT/tools/vt-inner.sh}")" "$BOX" "$VT" "$COMP"
 
-for i in $(seq 1 150); do
+for _ in $(seq 1 150); do
     [ -s "$BOX/socket" ] && break
     systemctl is-active --quiet hdr-vt-test.service || break
     sleep 0.2
@@ -98,7 +98,9 @@ SOCK="$(cat "$BOX/socket" 2>/dev/null)"
 COMP_PID="$(cat "$BOX/pid" 2>/dev/null)"
 rc=0
 if [ -n "$SOCK" ]; then
-    echo "compositor up on VT $VT, socket $SOCK"
+    echo "compositor up on VT $VT, socket $SOCK, pid ${COMP_PID:-unknown}"
+    # ShellCheck uses the default steps. The other scripts are checked individually.
+    # shellcheck source=tools/vt-steps-hdr.sh
     . "$STEPS"
 else
     echo "COMPOSITOR DID NOT COME UP"
@@ -107,7 +109,7 @@ fi
 
 # clean stop: the kiosk child exits, the compositor follows
 touch "$BOX/stop"
-for i in $(seq 1 15); do
+for _ in $(seq 1 15); do
     sleep 1
     systemctl is-active --quiet hdr-vt-test.service || break
     # The compositor looks at its child only when its event loop turns, and

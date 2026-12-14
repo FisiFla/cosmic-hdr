@@ -17,6 +17,7 @@ import ctypes
 import fcntl
 import glob
 import os
+import re
 import sys
 
 I2C_RDWR, I2C_M_RD = 0x0707, 1
@@ -69,17 +70,34 @@ def has_scdc(edid):
 
 def main():
     connector = sys.argv[1] if len(sys.argv) > 1 else "HDMI-A-1"
-    paths = glob.glob(f"/sys/class/drm/card*-{connector}/edid")
-    edid = open(paths[0], "rb").read() if paths else b""
+    if not re.fullmatch(r"[A-Za-z0-9-]+", connector):
+        return 2
+    card = re.fullmatch(r"card[0-9]+-(.+)", connector)
+    pattern = connector if card else f"card*-{connector}"
+    paths = glob.glob(f"/sys/class/drm/{pattern}/edid")
+    if len(paths) > 1:
+        print(f"{connector}: several ports, specify the card")
+        return 2
+    edid = b""
+    if paths:
+        with open(paths[0], "rb") as source:
+            edid = source.read()
     # the first 12 bytes: header, maker and product; enough to find the bus
     want = edid[:12]
     if len(want) < 12:
         print(f"{connector}: no EDID, cannot tell")
         return 2
-    if not connector.startswith("HDMI") or not has_scdc(edid):
+    if not (card[1] if card else connector).startswith("HDMI") or not has_scdc(edid):
         print(f"{connector}: no status registers on this kind of display, cannot tell")
         return 2
-    for bus in sorted(glob.glob("/dev/i2c-*")):
+    # Identical panels on different cards can have identical EDIDs.
+    # For qualified ports use only the DDC adapter linked by the kernel.
+    if card:
+        adapter = os.path.basename(os.path.realpath(os.path.join(os.path.dirname(paths[0]), "ddc")))
+        buses = [f"/dev/{adapter}"] if re.fullmatch(r"i2c-[0-9]+", adapter) else []
+    else:
+        buses = sorted(glob.glob("/dev/i2c-*"))
+    for bus in buses:
         try:
             fd = os.open(bus, os.O_RDWR)
         except OSError:

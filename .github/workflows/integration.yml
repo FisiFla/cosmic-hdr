@@ -1,0 +1,72 @@
+name: HDR integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      component:
+        type: string
+        default: ''
+    outputs:
+      components:
+        description: The three tested component commits in checkout order
+        value: ${{ jobs.test.outputs.components }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: rust:slim-trixie
+    timeout-minutes: 90
+    outputs:
+      components: ${{ steps.sources.outputs.components }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
+    steps:
+      - name: Install build and software rendering dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends git python3 ca-certificates make clang lld cmake pkg-config \
+            libdav1d-dev libdisplay-info-dev libegl1-mesa-dev libgl1-mesa-dri libfontconfig-dev libgbm-dev \
+            libinput-dev libpixman-1-dev libseat-dev libsystemd-dev libudev-dev libwayland-dev libxcb1-dev \
+            libxkbcommon-dev libdrm-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libxkbcommon-x11-dev \
+            libssl-dev libgl-dev libsqlite3-dev libvulkan-dev gettext libclang-dev libpam0g-dev libx11-dev \
+            libxrandr-dev libxi-dev libxkbfile-dev libxinerama-dev libxcursor-dev libdbus-1-dev libxcb-render0-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libglvnd-dev libgs-common
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.component && 'main' || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve integrated sources
+        id: sources
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh packaging/ci/commits.sh > /tmp/commits
+          . /tmp/commits
+          if [ -n "$COMPONENT" ]; then
+              git fetch --no-tags origin "$GITHUB_SHA"
+              case $COMPONENT in
+                  comp/hdr) COSMIC_HDR_COMP=$GITHUB_SHA ;;
+                  smithay/hdr) COSMIC_HDR_SMITHAY=$GITHUB_SHA ;;
+                  settings/hdr) COSMIC_HDR_SETTINGS=$GITHUB_SHA ;;
+                  *) exit 1 ;;
+              esac
+          fi
+          sh packaging/fetch-sources.sh "$COSMIC_HDR_COMP" "$COSMIC_HDR_SMITHAY" "$COSMIC_HDR_SETTINGS"
+          echo "components=$COSMIC_HDR_COMP $COSMIC_HDR_SMITHAY $COSMIC_HDR_SETTINGS" >> "$GITHUB_OUTPUT"
+      - name: Test tools and all components
+        run: sh packaging/ci/test-hdr.sh cpu
+      - name: Compare GLES shaders against the reference on llvmpipe
+        run: sh packaging/ci/test-hdr.sh mesa

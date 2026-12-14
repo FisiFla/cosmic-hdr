@@ -34,7 +34,9 @@ mkdir -p "$OUT" || fail "cannot create $OUT"
 OUT=$(cd "$OUT" && pwd)
 
 name=cosmic-hdr-$VERSION
-tmp=$(mktemp -d)
+# Keep the final rename on the output filesystem. A failed build leaves
+# both a previous archive and its readers alone.
+tmp=$(mktemp -d "$OUT/.$name.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/$name"
 : > "$tmp/SOURCES"
@@ -44,17 +46,27 @@ add() {
     commit=$(git -C "$ROOT" rev-parse -q --verify "$2^{commit}") ||
         fail "$2 is not in this repository; fetch its tags and branches first"
     mkdir -p "$tmp/$name/$1"
-    git -C "$ROOT" archive --format=tar "$commit" | tar -x -C "$tmp/$name/$1"
+    git -C "$ROOT" archive --format=tar "$commit" > "$tmp/component.tar"
+    tar -xf "$tmp/component.tar" -C "$tmp/$name/$1"
     echo "${1:-.} $commit" >> "$tmp/SOURCES"
 }
 add "" "$1"
 add cosmic-comp "$2"
 add smithay "$3"
 add cosmic-settings "$4"
-mv "$tmp/SOURCES" "$tmp/$name/SOURCES"
+cp "$tmp/SOURCES" "$tmp/$name/SOURCES"
 
 # The same archive from the same commits, whoever makes it and when.
 stamp=$(git -C "$ROOT" log -1 --format=%cI "$1^{commit}")
 tar -C "$tmp" --sort=name --owner=0 --group=0 --numeric-owner --mtime="$stamp" \
-    -cf - "$name" | gzip -n -9 > "$OUT/$name.tar.gz"
+    -cf "$tmp/source.tar" "$name"
+archive=$tmp/$name.tar.gz
+gzip -n -9 < "$tmp/source.tar" > "$archive"
+tar -xOzf "$archive" "$name/SOURCES" > "$tmp/record"
+cmp "$tmp/SOURCES" "$tmp/record"
+tar -tzf "$archive" > "$tmp/files"
+for file in packaging/upstream cosmic-comp/Cargo.toml smithay/Cargo.toml cosmic-settings/Cargo.toml; do
+    grep -Fxq "$name/$file" "$tmp/files" || fail "archive is missing $file"
+done
+mv "$archive" "$OUT/$name.tar.gz"
 echo "$OUT/$name.tar.gz"

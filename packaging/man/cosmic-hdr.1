@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: GPL-3.0-only
-.TH COSMIC\-HDR 1 "" "COSMIC HDR" "User Commands"
+.TH COSMIC\-HDR 1 "2026-12-14" "COSMIC HDR" "User Commands"
 .SH NAME
 cosmic\-hdr \- switch HDR on and off per display in COSMIC (HDR)
 .SH SYNOPSIS
@@ -42,7 +42,11 @@ vivid.
 .TP
 .B calibrate \fR[\fIOUTPUT\fR]
 Find the panel's peak by eye, with mpv. The output must be in HDR mode.
-The chosen value becomes the peak.
+Only one calibration can run at a time on each display. Enter saves the
+selected peak. Esc or q cancels. A different peak saved during calibration
+takes precedence. After a forced kill, check the peak and restore it with
+.B peak
+if necessary.
 .TP
 .B force on|off \fR[\fIOUTPUT\fR]
 Send HDR even though the display does not announce it, for example when it
@@ -53,7 +57,9 @@ Use the ICC profile
 .I FILE
 for the output. Only matrix display profiles are taken. A LUT profile is
 refused. A profile is used while the output is in SDR mode, not while HDR is
-on. See FILES for where the file is copied.
+on. With a live compositor the profile follows the display ID when available.
+Otherwise the change applies to the connector and preserves saved display IDs.
+See FILES for where the file is copied.
 .TP
 .B profile none \fR[\fIOUTPUT\fR]
 Stop using a profile.
@@ -62,6 +68,9 @@ Stop using a profile.
 Write what the hardware and the compositor say into one file, for a bug
 report. The default file is
 .IR cosmic\-hdr\-report.txt .
+Profile paths and descriptions are omitted. The hardware section needs
+a compositor with matching redaction support. Display models can appear.
+Read the report before sharing it.
 .TP
 .B run \fR[\fB\-\-print\fR] \fIPROGRAM\fR \fR[\fIARGUMENT\fR ...]
 Start a game or a player set up for HDR. While a display is in HDR mode,
@@ -108,6 +117,9 @@ Show the version. The same as
 .I OUTPUT
 is a connector name such as
 .IR HDMI\-A\-1 .
+When a name occurs on more than one graphics card, use the full name shown
+by the command, for example
+.IR card1\-DP\-1 .
 It can be left out when exactly one output has settings already, or exactly
 one output is connected. A profile needs
 .I OUTPUT

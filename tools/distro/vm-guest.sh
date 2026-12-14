@@ -22,7 +22,14 @@ SUMS=/var/tmp/cosmic-hdr-stock.sums
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; }
 flat() { tr '\n' ' ' | cut -c1-300; }
-wl() { ls $RUN 2>/dev/null | grep -E '^wayland-[0-9]+$' | head -n 1; }
+wl() {
+    for socket in "$RUN"/wayland-[0-9]*; do
+        [ -S "$socket" ] || continue
+        case ${socket#"$RUN"/wayland-} in *[!0-9]*) continue ;; esac
+        echo "${socket##*/}"
+        return
+    done
+}
 comp() { pgrep -u $U -x cosmic-comp | head -n 1; }
 # as the user, with the session's own environment (the compositor's)
 asuser() {
@@ -186,9 +193,11 @@ case $1 in
         [ -n "$OUT" ] && ok "the compositor can drive $OUT as HDR" || { bad "no display that can do HDR"; python3 $T/tools/kms-state.py 2>&1 | sed 's/^/   /'; exit 0; }
         python3 $T/tools/kms-state.py 2>&1 | sed 's/^/   /' | cut -c1-300
         echo "-- HDR on"
-        asuser cosmic-hdr on "$OUT" > /dev/null 2>&1
-        asuser cosmic-hdr brightness 200 "$OUT" > /dev/null 2>&1
-        asuser cosmic-hdr peak 700 "$OUT" > /dev/null 2>&1
+        # KMS reports the local connector name of the guest's NVIDIA card.
+        port=$(printf '%s\n' "$OUT" | sed 's/^card[0-9][0-9]*-//')
+        asuser cosmic-hdr on "$OUT" > /dev/null 2>&1 || bad "could not enable HDR"
+        asuser cosmic-hdr brightness 200 "$OUT" > /dev/null 2>&1 || bad "could not set brightness"
+        asuser cosmic-hdr peak 700 "$OUT" > /dev/null 2>&1 || bad "could not set peak"
         sleep 8
         out=$(asuser cosmic-hdr 2>&1)
         echo "$out" | sed 's/^/   | /' | cut -c1-200
@@ -196,9 +205,9 @@ case $1 in
             bad "HDR is not active on $OUT"
         k=$(python3 $T/tools/kms-state.py 2>&1)
         echo "$k" | sed 's/^/   /' | cut -c1-300
-        echo "$k" | grep "^$OUT:" | grep -q 'colorspace=BT2020_RGB hdr=eotf2 max=700' && ok "the card is told: BT.2020, PQ, peak 700" ||
+        echo "$k" | grep "^$port:" | grep -q 'colorspace=BT2020_RGB hdr=eotf2 max=700' && ok "the card is told: BT.2020, PQ, peak 700" ||
             bad "the card is not told HDR for $OUT"
-        mkdir -p $O; chown $U $O; rm -f $O/*
+        mkdir -p "$O" && chown "$U" "$O" && rm -f "${O:?}"/* || { bad "cannot prepare capture directory"; exit 1; }
         show() {
             name=$1; shift
             echo "   mpv $name: $*"
@@ -219,17 +228,18 @@ case $1 in
         # an mpv from before 0.40 does not know the colour protocol: what it
         # shows is no HDR surface, and its captures say nothing about HDR
         grep -a -q 'set_image_description' $O/pq.trace ||
-            echo "   this mpv does not use wp_color_management_v1: no HDR surface was shown"
+            bad "this mpv does not use wp_color_management_v1, no HDR surface was shown"
         k=$(python3 $T/tools/kms-state.py 2>&1)
-        echo "$k" | grep "^$OUT:" | grep -q 'hdr=eotf2' && ok "still HDR after the pictures" || bad "HDR was lost: $(echo "$k" | grep "^$OUT:")"
+        echo "$k" | grep "^$port:" | grep -q 'hdr=eotf2' && ok "still HDR after the pictures" || bad "HDR was lost: $(echo "$k" | grep "^$port:")"
         echo "-- HDR off"
-        asuser cosmic-hdr off "$OUT" > /dev/null 2>&1
+        asuser cosmic-hdr off "$OUT" > /dev/null 2>&1 || bad "could not disable HDR"
         sleep 6
         k=$(python3 $T/tools/kms-state.py 2>&1)
         echo "$k" | sed 's/^/   /' | cut -c1-300
-        echo "$k" | grep "^$OUT:" | grep -q 'colorspace=Default hdr=none' && ok "HDR off: the card is told SDR again" ||
+        echo "$k" | grep "^$port:" | grep -q 'colorspace=Default hdr=none' && ok "HDR off: the card is told SDR again" ||
             bad "HDR off did not reach the card"
-        asuser cosmic-hdr report > $O/report.txt 2>&1 && ok "cosmic-hdr report: $(wc -l < $O/report.txt) lines" || bad "cosmic-hdr report"
+        asuser cosmic-hdr report "$O/report.txt" >/dev/null 2>&1 && [ -s "$O/report.txt" ] &&
+            ok "cosmic-hdr report: $(wc -l < "$O/report.txt") lines" || bad "cosmic-hdr report"
         panics=$(journalctl -b --no-pager 2>/dev/null | grep -a -c 'panicked at')
         [ "$panics" -eq 0 ] && ok "no panic in the journal" ||
             bad "$panics panics: $(journalctl -b --no-pager | grep -a -m 2 'panicked at' | flat)"
