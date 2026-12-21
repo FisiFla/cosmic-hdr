@@ -85,8 +85,12 @@ pub struct Cursor {
 
 impl Cursor {
     pub fn load(theme: &CursorTheme, shape: CursorIcon, size: u32) -> Cursor {
-        // Prefer a scalable SVG cursor when the theme provides one.
-        if let Some(frames) = load_svg_icon(theme, shape) {
+        // Prefer a scalable SVG cursor when the theme provides one, but not one
+        // found further up the theme's inheritance than its own Xcursor image:
+        // every theme without an `Inherits` line inherits `default`, so an SVG
+        // theme anywhere behind the user's `default` (Breeze, say) would
+        // otherwise replace whatever Xcursor theme was picked.
+        if let Some(frames) = load_svg_icon(theme, shape, xcursor_depth(theme, shape)) {
             return Cursor {
                 kind: CursorKind::Svg(frames),
                 size,
@@ -284,11 +288,29 @@ struct SvgCursorMeta {
     delay: u32,
 }
 
-/// Resolves a scalable (SVG) cursor for `shape`
-fn load_svg_icon(theme: &CursorTheme, shape: CursorIcon) -> Option<Vec<SvgFrame>> {
+/// How far up the theme's inheritance the Xcursor image [`load_icon`] would use
+/// for `shape` was found (0: the theme itself), if there is one.
+fn xcursor_depth(theme: &CursorTheme, shape: CursorIcon) -> Option<usize> {
+    cursor_names(&shape).find_map(|name| theme.load_icon_with_depth(name).map(|(_, depth)| depth))
+}
+
+/// Whether an SVG cursor found `svg_depth` levels up the theme's inheritance
+/// may be used instead of the Xcursor image found `xcursor_depth` levels up.
+fn svg_preferred(svg_depth: usize, xcursor_depth: Option<usize>) -> bool {
+    xcursor_depth.is_none_or(|xcursor_depth| svg_depth <= xcursor_depth)
+}
+
+/// Resolves a scalable (SVG) cursor for `shape`, unless the Xcursor image, found
+/// `xcursor_depth` levels up, is closer (see [`svg_preferred`])
+fn load_svg_icon(
+    theme: &CursorTheme,
+    shape: CursorIcon,
+    xcursor_depth: Option<usize>,
+) -> Option<Vec<SvgFrame>> {
     let options = usvg::Options::default();
     for name in cursor_names(&shape) {
-        if let Some(dir) = theme.load_scalable(name)
+        if let Some((dir, depth)) = theme.load_scalable_with_depth(name)
+            && svg_preferred(depth, xcursor_depth)
             && let Some(frames) = parse_svg_dir(&dir, &options)
         {
             return Some(frames);
@@ -1039,7 +1061,20 @@ fn hide_cursor(state: &mut State, seat: &Seat<State>, reason: HideReason) {
 
 #[cfg(test)]
 mod test {
-    use super::{HideReason, PointerEventKind};
+    use super::{HideReason, PointerEventKind, svg_preferred};
+
+    #[test]
+    fn svg_cursor_only_from_the_same_or_a_closer_theme() {
+        // The picked theme's own SVG, or one inherited no further than its Xcursor.
+        assert!(svg_preferred(0, Some(0)));
+        assert!(svg_preferred(1, Some(1)));
+        assert!(svg_preferred(0, Some(2)));
+        // No Xcursor image anywhere: an inherited SVG is better than the fallback.
+        assert!(svg_preferred(3, None));
+        // An SVG theme behind `default` must not replace the picked Xcursor theme.
+        assert!(!svg_preferred(2, Some(0)));
+        assert!(!svg_preferred(3, Some(1)));
+    }
 
     #[test]
     fn touch_hidden_cursor_waits_for_movement() {
