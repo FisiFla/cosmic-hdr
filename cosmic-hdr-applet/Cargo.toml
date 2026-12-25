@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 cosmic-config.workspace = true
+libc = "0.2"
 serde.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

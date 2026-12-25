@@ -1458,6 +1458,7 @@ name = "cosmic-hdr-applet"
 version = "0.1.0"
 dependencies = [
  "cosmic-config",
+ "libc",
  "libcosmic",
  "ron",
  "serde",
