@@ -33,11 +33,11 @@ packages predate these fixes.
 | Graphics | Status |
 |---|---|
 | NVIDIA (RTX 3090, driver 620.73, HDMI 2.1 to an LG C2, 4K 120 Hz) | used daily by the author |
-| AMD | HDR output untested |
+| AMD (RX 9070 XT, Mesa 26.3.3, kernel 7.4, HDMI to an LG TV, 4K 60 Hz) | HDR output works, checked by the author in a short session with the development branches; 120 Hz and VRR not checked |
 | Intel | [YCbCr import tested](docs/APPS.md), HDR output to a display untested |
 
-The compositor queries each driver's capabilities. Reports from AMD or
-Intel systems with an HDR display are especially useful.
+The compositor queries each driver's capabilities. Reports from Intel systems
+and other AMD cards with an HDR display are especially useful.
 
 ## Install
 
@@ -292,7 +292,7 @@ not, why not.
 | No HDR switch for a display | `cosmic-hdr`: either the driver offers no HDR on that port, or the display does not announce it (`cosmic-hdr force on`). |
 | The switch is on, the display stays in SDR | `cosmic-hdr` says "refused" when the driver turned the signal down; send a report. Some cables and ports cannot carry 4K 120 Hz with 10 bits. |
 | HDR video looks dim or flat | Set the peak: `cosmic-hdr calibrate`, or `cosmic-hdr peak N` with your panel's peak. |
-| The mouse pointer looks wrong on an HDR display | Add `COSMIC_HDR_SOFTWARE_CURSOR=1` to `/etc/environment`, log in again, and please send a report. |
+| The mouse pointer looks wrong on an HDR display | In 1.12.0+hdr1 it is too large and cut off at the bottom and right at every display scale but 100 %. That is fixed on the development branches and will be in the next release. Until then, or for anything else wrong with it, add `COSMIC_HDR_SOFTWARE_CURSOR=1` to `/etc/environment` and log in again. If the fault is a different one, please send a report. |
 | The picture freezes for about 3 seconds when HDR is switched (NVIDIA) | The driver waits for an event of its own; stock COSMIC and Plasma run into the same wait on a mode change. |
 | A notification says "COSMIC HDR is out of step with COSMIC", or the HDR session misbehaves after an update of COSMIC | Your distribution has moved to another COSMIC release than the one the HDR build was made from. The HDR session still starts and may work; when it does not, use the stock entry until a matching build of this fork is out. `start-cosmic-hdr --check` says whether the two match. The notification comes once per update, not at every login. |
 
