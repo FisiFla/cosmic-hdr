@@ -82,7 +82,9 @@ case $1 in
             *) bad "stock COSMIC and the HDR build are in step" ;;
         esac
         for b in /usr/bin/cosmic-hdr $LIB/cosmic-comp $LIB/cosmic-settings; do
-            v=$($b --version 2>&1 | head -n 1) && ok "$b runs: $v" || bad "$b runs: $(echo "$v" | flat)"
+            # not through a pipe: that would hide the program's exit status
+            if v=$($b --version 2>&1); then ok "$b runs: $(echo "$v" | tail -n 1)"
+            else bad "$b runs: $(echo "$v" | flat)"; fi
         done
         miss=$(ldd /usr/bin/cosmic-hdr $LIB/cosmic-comp $LIB/cosmic-settings 2>&1 | grep 'not found' | sort -u | flat)
         [ -z "$miss" ] && ok "every library is there" || bad "libraries missing: $miss"
