@@ -2506,7 +2506,11 @@ fn postprocess_elements<'a>(
                 cursor_geometry.loc.to_f64(),
                 buffer,
                 None,
-                None,
+                // All of the buffer: without a source, `cursor_size` would also
+                // be the part shown, cutting the cursor off at any scale but 1.
+                Some(Rectangle::from_size(
+                    cursor_geometry.size.to_logical(1).to_f64(),
+                )),
                 Some(cursor_size),
                 Kind::Cursor,
             )
