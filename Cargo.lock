@@ -814,7 +814,7 @@ dependencies = [
 
 [[package]]
 name = "cosmic-hdr"
-version = "1.12.0+hdr1"
+version = "1.12.0+hdr2"
 dependencies = [
  "cosmic-comp-color",
  "cosmic-comp-config",
