@@ -22,7 +22,13 @@ case ${1:-} in
         ;;
     mesa)
         cd cosmic-comp
-        EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
+        # Debian 13's llvmpipe (Mesa 25.0.7, LLVM 19) draws nothing with the
+        # surface shader on Intel Xeon 8573C and 6975P-C: every readback is
+        # zero. On the same machines softpipe and unoptimised llvmpipe are
+        # right, and so are 128-bit vectors. The cache does not tell vector
+        # widths apart, so it has to be off as well.
+        LP_NATIVE_VECTOR_WIDTH=128 MESA_SHADER_CACHE_DISABLE=true \
+            EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
             HDR_TESTS_SURFACELESS=1 cargo test --locked -p cosmic-comp-color \
             --test capture_shader --test output_shader --test surface_shader -- --include-ignored
         ;;
