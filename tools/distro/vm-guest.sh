@@ -21,6 +21,9 @@ SUMS=/var/tmp/cosmic-hdr-stock.sums
 
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; }
+# The panics in the journal since the last logout, or since the machine started.
+panics() { journalctl -b ${since:+--since "@$since"} --no-pager 2>/dev/null | grep -a 'panicked at'; }
+since=$(cat /tmp/since 2>/dev/null)
 # Pop!_OS updates COSMIC between releases, and the session says so once: what
 # the README describes, not a fault of the package. Anywhere else it is one.
 moved_on() { if [ "$NAME" = pop ]; then echo "--   $*"; else bad "$*"; fi; }
@@ -105,8 +108,21 @@ case $1 in
         ok "picking \"$(sed -n 's/^Name=//p' /usr/share/wayland-sessions/$n.desktop | head -n 1)\" at the login screen and typing the password starts a session"
         ;;
     logout)
+        # Ending a session takes the compositor away from programs that are
+        # still drawing, and one of COSMIC's own can panic over that. It is
+        # listed, but it does not fail the test. A panic of this package's
+        # programs, or one that cannot be told apart from theirs, does.
+        echo "-- logout"
+        since=$(date +%s)
         end_session
         sleep 5
+        panics > /tmp/panics
+        other=' cosmic-(initial-setup|panel|bg|osd|launcher|app-library|workspaces|notifications|files|files-applet|settings-daemon|idle|applet-[a-z-]*|applets)\[[0-9]*\]: '
+        grep -a -v -E "$other" /tmp/panics > /tmp/ours
+        [ -s /tmp/ours ] && bad "a program of the package panics at logout: $(head -n 2 /tmp/ours | flat)" ||
+            ok "no program of the package panics at logout"
+        grep -a -E "$other" /tmp/panics | cut -c1-200 | sed 's/^/--   at logout: /'
+        date +%s > /tmp/since
         ;;
     session)
         c=$(cfg)
@@ -167,9 +183,11 @@ case $1 in
         else
             echo "   colour management protocol in stock: $n"
         fi
-        panics=$(journalctl -b --no-pager 2>/dev/null | grep -a -c 'panicked at')
-        [ "$panics" -eq 0 ] && ok "no panic in the journal" ||
-            bad "$panics panics: $(journalctl -b --no-pager | grep -a -m 2 'panicked at' | flat)"
+        # since the last logout: what ended with the session before is not
+        # this session's (see logout)
+        panics > /tmp/panics
+        [ -s /tmp/panics ] && bad "$(wc -l < /tmp/panics) panics: $(head -n 2 /tmp/panics | flat)" ||
+            ok "no panic in the journal"
         ;;
     settings)
         echo "-- Settings > Displays"

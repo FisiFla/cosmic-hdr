@@ -334,6 +334,7 @@ case $what in
         g remove
         guest sudo systemctl restart cosmic-greeter.service
         shot greeter-after 25
+        guest 'sudo journalctl -b --no-pager' > "$D/journal.txt" 2>&1
         echo "== $(grep -c '^ok ' "$R") ok, $(grep -c '^FAIL ' "$R") failed" >> "$R"
         [ "${KEEP:-1}" = 0 ] && stop_vm
         grep -E '^(==|FAIL)' "$R"
