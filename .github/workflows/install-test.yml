@@ -1,0 +1,78 @@
+# Installs each package in a virtual machine of its distribution and logs
+# into it (tools/distro/vm.sh): the HDR login entry and the stock one must
+# both start a desktop, and removing the package must leave nothing behind.
+# A virtual display has no HDR; that needs a real one.
+#
+# The packages workflow runs this on the packages it built, before it makes a
+# release of them. Started by hand, it tries the packages of a release that
+# is out already, for example after a distribution's update.
+name: install test
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'The published release to try, e.g. v1.12.0+hdr2'
+        required: true
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  vm:
+    name: ${{ matrix.vm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { vm: arch, artifact: arch, file: '*.pkg.tar.zst' }
+          - { vm: fedora, artifact: fedora, file: '*.rpm' }
+          - { vm: pop, artifact: debian, file: '*.deb' }
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+      - name: QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils dosfstools mtools
+          sudo chmod 666 /dev/kvm
+      - name: The package just built
+        if: inputs.release == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.artifact }}
+          path: package
+      - name: The package of a release
+        if: inputs.release != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release }}
+          FILE: ${{ matrix.file }}
+        run: gh release download "$RELEASE" --pattern "$FILE" --dir package
+      - name: Stock COSMIC in a virtual machine
+        env:
+          VM: ${{ matrix.vm }}
+          VM_CPUS: '4'
+        run: bash tools/distro/vm.sh "$VM" base
+      - name: Install, log in, remove
+        env:
+          VM: ${{ matrix.vm }}
+          VM_CPUS: '4'
+          KEEP: '0'
+        run: |
+          set -- package/*
+          [ $# -eq 1 ] && [ -f "$1" ] || { echo "expected one package: $*"; exit 1; }
+          bash tools/distro/vm.sh "$VM" test "$1"
+      - name: Result
+        if: always()
+        run: cat work/distro/vm/${{ matrix.vm }}/result.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: vm-${{ matrix.vm }}
+          path: |
+            work/distro/vm/${{ matrix.vm }}/*.txt
+            work/distro/vm/${{ matrix.vm }}/*.log
+            work/distro/vm/${{ matrix.vm }}/*.png

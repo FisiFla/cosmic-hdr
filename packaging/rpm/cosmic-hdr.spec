@@ -2,7 +2,7 @@
 #
 # Builds from the source archive that packaging/make-source.sh writes: this
 # tree with the three forks (cosmic-comp, smithay, cosmic-settings) inside it.
-#   sh packaging/make-source.sh 1.12.0+hdr1 ~/rpmbuild/SOURCES
+#   sh packaging/make-source.sh 1.12.0+hdr2 ~/rpmbuild/SOURCES
 #   rpmbuild -bb packaging/rpm/cosmic-hdr.spec
 # Cargo downloads the crates, so the build needs the network (mock:
 # --enable-network).
@@ -17,7 +17,7 @@
 %global debug_package %{nil}
 
 Name:           cosmic-hdr
-Version:        1.12.0+hdr1
+Version:        1.12.0+hdr2
 Release:        1%{?dist}
 Summary:        COSMIC desktop with native HDR, as a login entry beside stock COSMIC
 
@@ -117,5 +117,8 @@ DATADIR=%{_datadir} \
 %{_datadir}/fish/vendor_completions.d/cosmic-hdr.fish
 
 %changelog
+* Tue Dec 29 2026 COSMIC HDR packaging <178667469+FisiFla@users.noreply.github.com> - 1.12.0+hdr2-1
+- Crash, mouse pointer and display settings fixes; see CHANGELOG.md.
+
 * Wed Dec 02 2026 COSMIC HDR packaging <flavio@fisicaro.xyz> - 1.12.0+hdr1-1
 - First packaged build: COSMIC epoch 1.12.0 with native HDR.

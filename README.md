@@ -14,10 +14,9 @@ entry beside stock COSMIC.
 - Stock COSMIC is not touched. Pick **COSMIC (HDR)** at the login screen to
   use it and **COSMIC** to go back; both use the same settings and files.
 
-This is an independent fork. The packaged release is based on COSMIC 1.12.0.
-The [development branches](docs/DEVELOPMENT.md#the-four-trees) include newer
-upstream changes and the fixes marked below. The published v1.12.0+hdr1
-packages predate these fixes.
+This is an independent fork. The packaged release is made for COSMIC 1.12.0;
+its compositor and settings app also have what COSMIC's developers added to
+the two until 10 December 2026.
 
 ## What it needs
 
@@ -32,8 +31,8 @@ packages predate these fixes.
 
 | Graphics | Status |
 |---|---|
-| NVIDIA (RTX 3090, driver 620.73, HDMI 2.1 to an LG C2, 4K 120 Hz) | used daily by the author |
-| AMD (RX 9070 XT, Mesa 26.3.3, kernel 7.4, HDMI to an LG TV, 4K 60 Hz) | HDR output works, checked by the author in a short session with the development branches; 120 Hz and VRR not checked |
+| NVIDIA (RTX 3090, driver 620.73, HDMI 2.1 to an LG C2, 4K 120 Hz) | used daily by the author until December 2026; 1.12.0+hdr2 not tried |
+| AMD (RX 9070 XT, Mesa 26.3.3, kernel 7.4, HDMI to an LG TV, 4K 60 Hz) | HDR output works, checked by the author in a short session before 1.12.0+hdr2 was packaged; 120 Hz and VRR not checked |
 | Intel | [YCbCr import tested](docs/APPS.md), HDR output to a display untested |
 
 The compositor queries each driver's capabilities. Reports from Intel systems
@@ -46,7 +45,7 @@ The source archive on GitHub omits the Git refs used to fetch the three
 component trees.
 
 ```sh
-git clone --branch v1.12.0+hdr1 https://github.com/FisiFla/cosmic-hdr.git
+git clone --branch v1.12.0+hdr2 https://github.com/FisiFla/cosmic-hdr.git
 cd cosmic-hdr
 ```
 
@@ -55,9 +54,9 @@ has a package for each of these. Download the one for your distribution
 and install it:
 
 ```sh
-sudo pacman -U cosmic-hdr-1.12.0+hdr1-1-x86_64.pkg.tar.zst     # Arch, CachyOS
-sudo apt install ./cosmic-hdr_1.12.0+hdr1_amd64.deb            # Pop!_OS 24.04
-sudo dnf install ./cosmic-hdr-1.12.0+hdr1-1.fc45.x86_64.rpm    # Fedora 45
+sudo pacman -U cosmic-hdr-1.12.0+hdr2-1-x86_64.pkg.tar.zst     # Arch, CachyOS
+sudo apt install ./cosmic-hdr_1.12.0+hdr2_amd64.deb            # Pop!_OS 24.04
+sudo dnf install ./cosmic-hdr-1.12.0+hdr2-1.fc45.x86_64.rpm    # Fedora 45
 ```
 
 `SHA256SUMS` beside them has their checksums
@@ -71,9 +70,11 @@ large Rust programs) and downloads the Rust crates they use.
 
 ### Arch, CachyOS
 
-Built and installed on the author's machine (CachyOS), where HDR is in daily
-use. Also built in a clean Arch container and tried in an Arch virtual
-machine that was given the author's graphics card: with Arch's own kernel
+Built in a clean Arch container and tried in an Arch virtual machine: the
+package installs, both login entries start, and removing it leaves nothing
+behind. 1.12.0+hdr1 was in daily use on the author's machine (CachyOS), and
+was tried in a virtual machine that was given that machine's graphics card:
+with Arch's own kernel
 and NVIDIA driver, the HDR signal, the desktop and HDR video in mpv came out
 as on the author's install.
 
@@ -94,8 +95,8 @@ Built in a container with Pop!_OS 24.04's packages and tried in a Pop!_OS
 24.04 virtual machine: the package installs, "COSMIC (HDR)" and stock
 "COSMIC" both start from the login screen, and removing it leaves nothing
 behind. With the author's graphics card given to the virtual machine
-(Pop!_OS's own kernel and NVIDIA driver), HDR switched on and the desktop
-was shown correctly. HDR video was not tried there: the mpv of Pop!_OS
+(1.12.0+hdr1, Pop!_OS's own kernel and NVIDIA driver), HDR switched on and
+the desktop was shown correctly. HDR video was not tried there: the mpv of Pop!_OS
 24.04 (0.37) is too old to hand over HDR.
 
 Pop!_OS also updates COSMIC between releases: its compositor was 1.12.0
@@ -109,11 +110,11 @@ as COSMIC 1.12 itself does. Plain Ubuntu 24.04 has neither that nor COSMIC 1.12:
 source there (below), or use Pop!_OS's packages.
 
 ```sh
-sh packaging/make-source.sh 1.12.0+hdr1 ..
-cd .. && tar -xf cosmic-hdr-1.12.0+hdr1.tar.gz && cd cosmic-hdr-1.12.0+hdr1
+sh packaging/make-source.sh 1.12.0+hdr2 ..
+cd .. && tar -xf cosmic-hdr-1.12.0+hdr2.tar.gz && cd cosmic-hdr-1.12.0+hdr2
 sudo apt build-dep .
 dpkg-buildpackage -b -us -uc
-sudo apt install ../cosmic-hdr_1.12.0+hdr1_*.deb
+sudo apt install ../cosmic-hdr_1.12.0+hdr2_*.deb
 ```
 
 ### Fedora
@@ -126,10 +127,10 @@ graphics card or HDR display.
 To build the package yourself:
 
 ```sh
-sh packaging/make-source.sh 1.12.0+hdr1 ~/rpmbuild/SOURCES
+sh packaging/make-source.sh 1.12.0+hdr2 ~/rpmbuild/SOURCES
 sudo dnf builddep packaging/rpm/cosmic-hdr.spec
 rpmbuild -bb packaging/rpm/cosmic-hdr.spec
-sudo dnf install ~/rpmbuild/RPMS/*/cosmic-hdr-1.12.0+hdr1-*.rpm
+sudo dnf install ~/rpmbuild/RPMS/*/cosmic-hdr-1.12.0+hdr2-*.rpm
 ```
 
 ### From source, any distribution
@@ -139,7 +140,7 @@ libudev, libsystemd, libxkbcommon, libgbm, EGL, pixman, libdisplay-info,
 Wayland, fontconfig, xcb and dav1d.
 
 ```sh
-sh packaging/fetch-sources.sh 1.12.0+hdr1
+sh packaging/fetch-sources.sh 1.12.0+hdr2
 (cd cosmic-comp && cargo build --release -p cosmic-comp -p cosmic-hdr)
 (cd cosmic-settings && cargo build --release -p cosmic-settings)
 (cd cosmic-settings && cargo build --release -p cosmic-hdr-applet)   # the panel applet; can be left out
@@ -209,7 +210,7 @@ cosmic-hdr report [FILE]        write a report (default cosmic-hdr-report.txt)
 cosmic-hdr help
 ```
 
-On the development branches, if two GPUs both have a port called `DP-1`,
+If two GPUs both have a port called `DP-1`,
 use the full name printed by `cosmic-hdr`, such as `card1-DP-1`. Profile
 changes use the display ID from a running compositor. Outside the HDR
 session they apply to the connector and leave saved display IDs alone.
@@ -224,9 +225,8 @@ HDR game mode with HGiG) — otherwise the display compresses the highlights
 itself and the squares differ at every level. It does not work for a
 display driven with HLG (`cosmic-hdr` says "HLG" for it): there the peak
 changes every level, not only the brightest; set it with
-`cosmic-hdr peak N`. With the published package, run only one calibration
-at a time and avoid editing the peak until it ends. The development CLI
-locks the display during calibration and preserves a new peak set elsewhere.
+`cosmic-hdr peak N`. The display is locked for other calibrations until it
+ends, and a new peak set elsewhere meanwhile is kept.
 
 `cosmic-hdr run` starts a program with what it needs to put out HDR: the
 three variables below for a game through Proton, `--hdr-enabled` for
@@ -292,9 +292,9 @@ not, why not.
 | No HDR switch for a display | `cosmic-hdr`: either the driver offers no HDR on that port, or the display does not announce it (`cosmic-hdr force on`). |
 | The switch is on, the display stays in SDR | `cosmic-hdr` says "refused" when the driver turned the signal down; send a report. Some cables and ports cannot carry 4K 120 Hz with 10 bits. |
 | HDR video looks dim or flat | Set the peak: `cosmic-hdr calibrate`, or `cosmic-hdr peak N` with your panel's peak. |
-| The mouse pointer looks wrong on an HDR display | In 1.12.0+hdr1 it is too large and cut off at the bottom and right at every display scale but 100 %. That is fixed on the development branches and will be in the next release. Until then, or for anything else wrong with it, add `COSMIC_HDR_SOFTWARE_CURSOR=1` to `/etc/environment` and log in again. If the fault is a different one, please send a report. |
+| The mouse pointer looks wrong on an HDR display | In 1.12.0+hdr1 it is too large and cut off at every display scale but 100 %: install 1.12.0+hdr2 or later. For anything else wrong with it, add `COSMIC_HDR_SOFTWARE_CURSOR=1` to `/etc/environment`, log in again, and please send a report. |
 | The picture freezes for about 3 seconds when HDR is switched (NVIDIA) | The driver waits for an event of its own; stock COSMIC and Plasma run into the same wait on a mode change. |
-| A notification says "COSMIC HDR is out of step with COSMIC", or the HDR session misbehaves after an update of COSMIC | Your distribution has moved to another COSMIC release than the one the HDR build was made from. The HDR session still starts and may work; when it does not, use the stock entry until a matching build of this fork is out. `start-cosmic-hdr --check` says whether the two match. The notification comes once per update, not at every login. |
+| A notification says "COSMIC HDR is out of step with COSMIC", or the HDR session misbehaves after an update of COSMIC | Your distribution has moved to another COSMIC release than the one the HDR build was made for. The HDR session still starts and may work; when it does not, use the stock entry until a matching build of this fork is out. `start-cosmic-hdr --check` says whether the two match. The notification comes once per update, not at every login. |
 
 ### Sending a report
 
@@ -305,9 +305,9 @@ cosmic-hdr report
 writes `cosmic-hdr-report.txt` with hardware and session diagnostics.
 **Read the file before sharing it.** In v1.12.0+hdr1, paths, profile
 descriptions, log messages and incomplete EDIDs can reveal identifiers.
-The development CLI omits profile names and paths, limits journal entries
-to known events and fields, and skips the hardware section if the installed
-compositor lacks the updated redaction code. Display models can still
+Since 1.12.0+hdr2 the report leaves out profile names and paths, limits
+journal entries to known events and fields, and skips the hardware section
+if the installed compositor lacks the updated redaction code. Display models can still
 appear. You can attach a reviewed report to an
 [issue](https://github.com/FisiFla/cosmic-hdr/issues).
 
@@ -318,7 +318,7 @@ It works from any session, stock COSMIC and other desktops included.
 - Screenshots and screen recordings are SDR. The compositor compresses
   the brightness of the whole display to fit. Bright parts of the desktop
   can look darker, and the brightest highlights can round to the same white.
-  The development compositor also applies this conversion to scRGB content
+  This includes scRGB content
   without a declared peak. A recording changes brightness once when HDR content
   appears or goes. COSMIC's screenshot and screencast programs take 8-bit
   pictures only, and the capture protocol has no way yet to say what
@@ -356,12 +356,12 @@ Four source trees: this one (packaging, tools, documentation) and forks of
 how they fit together and how changes are tested.
 
 A release is named after the COSMIC release it is built on plus `+hdrN`,
-for example `1.12.0+hdr1`.
+for example `1.12.0+hdr2`.
 
 ## About this code
 
 It was written with AI assistance (Claude), directed and tested by the
-maintainer on the one machine in the table above. COSMIC's contribution
+maintainer on the machines in the table above. COSMIC's contribution
 rules do not accept AI-generated code, so none of this is offered upstream;
 it stays a fork that is rebased onto COSMIC releases.
 

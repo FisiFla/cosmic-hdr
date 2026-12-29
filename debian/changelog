@@ -1,3 +1,9 @@
+cosmic-hdr (1.12.0+hdr2) noble; urgency=medium
+
+  * Crash, mouse pointer and display settings fixes; see CHANGELOG.md.
+
+ -- COSMIC HDR packaging <178667469+FisiFla@users.noreply.github.com>  Tue, 29 Dec 2026 02:00:00 +0000
+
 cosmic-hdr (1.12.0+hdr1) noble; urgency=medium
 
   * First packaged build: COSMIC epoch 1.12.0 with native HDR.

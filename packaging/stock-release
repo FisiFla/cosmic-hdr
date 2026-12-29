@@ -1,0 +1,6 @@
+# The COSMIC release this build is for: its name, and the commit of
+# cosmic-comp that release is. The forks may be built on a newer upstream
+# commit (packaging/upstream); a distribution that ships this release is
+# still in step with them. Changed with the version; read by
+# install-files.sh.
+1.12.0  0681eaf68324d2afd8cac175d1e10a22b7d34cdf

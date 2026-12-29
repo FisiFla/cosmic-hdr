@@ -6,8 +6,9 @@
 #
 # A release is made as a draft: the tag starts the builds, the three
 # packages and a SHA256SUMS file are attached, and nobody else sees it until
-# it is published by hand (gh release edit TAG --draft=false) after a
-# package was tried. A broken package is a broken login for whoever
+# it is published by hand (gh release edit TAG --draft=false). Before the
+# draft is made, each package is installed and logged into in a virtual
+# machine (install-test.yml). A broken package is a broken login for whoever
 # installs it.
 #
 # Started by hand, the packages are kept as artifacts of the run. With a
@@ -151,8 +152,12 @@ jobs:
           path: /tmp/rpms/*.rpm
           if-no-files-found: error
 
-  release:
+  install:
     needs: [arch, debian, fedora]
+    uses: ./.github/workflows/install-test.yml
+
+  release:
+    needs: [arch, debian, fedora, install]
     timeout-minutes: 10
     if: startsWith(github.ref, 'refs/tags/v') || inputs.draft != ''
     runs-on: ubuntu-latest
@@ -162,6 +167,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          # not the pictures and logs of the install test
+          pattern: '[!v]*'
           path: packages
           merge-multiple: true
       - name: Draft release

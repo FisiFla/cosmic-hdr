@@ -14,7 +14,7 @@
 # makepkg does not use your git credentials).
 
 pkgname=cosmic-hdr
-pkgver=1.12.0+hdr1
+pkgver=1.12.0+hdr2
 pkgrel=1
 pkgdesc='COSMIC desktop with native HDR, as a login entry beside stock COSMIC'
 arch=('x86_64')

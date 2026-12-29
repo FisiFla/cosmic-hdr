@@ -21,6 +21,9 @@ SUMS=/var/tmp/cosmic-hdr-stock.sums
 
 ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; }
+# Pop!_OS updates COSMIC between releases, and the session says so once: what
+# the README describes, not a fault of the package. Anywhere else it is one.
+moved_on() { if [ "$NAME" = pop ]; then echo "--   $*"; else bad "$*"; fi; }
 flat() { tr '\n' ' ' | cut -c1-300; }
 wl() {
     for socket in "$RUN"/wayland-[0-9]*; do
@@ -74,8 +77,9 @@ case $1 in
             *) bad "start-cosmic-hdr --check: $out" ;;
         esac
         case $out in
-            *"is the release the HDR build was made from"*) ok "stock COSMIC and the HDR build are the same release" ;;
-            *) bad "stock COSMIC and the HDR build are the same release" ;;
+            *"is in step with the HDR build"*) ok "stock COSMIC and the HDR build are in step" ;;
+            *"is not the release"*) moved_on "stock COSMIC is another release than the HDR build is for" ;;
+            *) bad "stock COSMIC and the HDR build are in step" ;;
         esac
         for b in /usr/bin/cosmic-hdr $LIB/cosmic-comp $LIB/cosmic-settings; do
             v=$($b --version 2>&1 | head -n 1) && ok "$b runs: $v" || bad "$b runs: $(echo "$v" | flat)"
@@ -153,7 +157,11 @@ case $1 in
             asuser cosmic-hdr report > /tmp/report.txt 2>&1 && ok "cosmic-hdr report: $(wc -l < /tmp/report.txt) lines" ||
                 bad "cosmic-hdr report: $(tail -n 3 /tmp/report.txt | flat)"
             note=$(journalctl -b --no-pager -t start-cosmic-hdr 2>/dev/null | grep -v '^-- ' | tail -n 3 | flat)
-            [ -z "$note" ] && ok "the start script had nothing to complain about" || bad "start-cosmic-hdr said: $note"
+            case $note in
+                '') ok "the start script had nothing to complain about" ;;
+                *"is not the release"*) moved_on "start-cosmic-hdr said: $note" ;;
+                *) bad "start-cosmic-hdr said: $note" ;;
+            esac
         else
             echo "   colour management protocol in stock: $n"
         fi

@@ -10,7 +10,7 @@
 # so an update can never leave this login entry unusable.
 #
 #
-# The HDR compositor is made from one release of COSMIC, and the rest of the
+# The HDR compositor is made for one release of COSMIC, and the rest of the
 # session (panel, applets, settings) is the distribution's. When the
 # distribution moves to another release the two are out of step: the session
 # still starts with the HDR compositor, and the user is told once, with a
@@ -26,10 +26,12 @@
 LIBDIR=@LIBDIR@
 STOCK=${COSMIC_HDR_STOCK_START:-/usr/bin/start-cosmic}
 COMP=$LIBDIR/cosmic-comp
-# The COSMIC release the HDR build was made from, and the commit of
-# cosmic-comp that release is (packaging/upstream); set when this file is
-# installed.
-BASE=@BASE@
+# The COSMIC release the HDR build was made for, the commit of cosmic-comp
+# that release is (packaging/stock-release), and the upstream commit the
+# build itself is based on, which can be a newer one (packaging/upstream);
+# set when this file is installed.
+RELEASE=@RELEASE@
+RELEASE_COMMIT=@RELEASE_COMMIT@
 BASE_COMMIT=@BASE_COMMIT@
 # The distribution's compositor: only asked for its version.
 STOCK_COMP=${COSMIC_HDR_STOCK_COMP:-$(dirname "$STOCK")/cosmic-comp}
@@ -82,7 +84,7 @@ if [ -z "$why" ]; then
     fi
 fi
 
-# $step: whether stock COSMIC is the release the HDR build was made from:
+# $step: whether stock COSMIC is the release the HDR build was made for:
 # same, differs, or unknown. cosmic-comp names the commit it was built from
 # (`cosmic-comp --version`); Arch and Fedora build the release's own commit,
 # so the commit is compared and not a package version, which every
@@ -97,7 +99,7 @@ if [ -x "$STOCK_COMP" ]; then
 fi
 case $stock_commit in
     '') ;;
-    "$BASE_COMMIT") step=same ;;
+    "$RELEASE_COMMIT" | "$BASE_COMMIT") step=same ;;
     *) step=differs ;;
 esac
 
@@ -120,7 +122,7 @@ step_text() {
         same) ;;
         differs)
             package=$(stock_package | head -n 1)
-            echo "COSMIC on this system${package:+ (cosmic-comp $package)} is not the release the HDR build was made from ($BASE)."
+            echo "COSMIC on this system${package:+ (cosmic-comp $package)} is not the release the HDR build was made for ($RELEASE)."
             ;;
         unknown)
             echo "$STOCK_COMP does not say which COSMIC release it is: cannot tell whether the HDR build matches it."
@@ -151,7 +153,7 @@ case $1 in
         fi
         echo "COSMIC would start with $COMP (through $STOCK)"
         case $step in
-            same) echo "stock COSMIC is the release the HDR build was made from ($BASE)" ;;
+            same) echo "stock COSMIC is in step with the HDR build (made for $RELEASE)" ;;
             differs) echo "$(step_text) $ADVICE" ;;
             unknown) step_text ;;
         esac

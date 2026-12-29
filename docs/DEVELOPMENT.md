@@ -146,9 +146,11 @@ file's name, which is the applet's `APP_ID`) and its icon. The man pages
 and falls back to stock COSMIC, with a line in the journal, when that file no
 longer looks as expected.
 
-It also compares the distribution's COSMIC with the release the forks are
-built on: `install-files.sh` writes that release and its cosmic-comp commit
-(from `packaging/upstream`) into the script, and the script asks the stock
+It also compares the distribution's COSMIC with the release this build is
+for: `install-files.sh` writes that release and its cosmic-comp commit
+(from `packaging/stock-release`) into the script, with the upstream commit
+the forks are built on (from `packaging/upstream`, it can be a newer one).
+Stock COSMIC is in step when it is either. The script asks the stock
 compositor for its commit (`cosmic-comp --version`; the Arch, Fedora and
 Pop!_OS builds of 1.12.0 all name the tag's commit). When they differ, the
 session starts with the HDR compositor all the same, the journal says so,
@@ -164,9 +166,9 @@ A version is `<COSMIC release>+hdr<N>`. It is written in four places:
 `debian/changelog` and `cosmic-comp/cosmic-hdr/Cargo.toml`.
 
 ```sh
-packaging/tag-release.sh 1.12.0+hdr1       # checks the four, tags the four trees, pushes the tags
+packaging/tag-release.sh 1.12.0+hdr2       # checks the four, tags the four trees, pushes the tags
                                            # (not with a separate public copy: see Publishing)
-packaging/make-source.sh 1.12.0+hdr1 OUT   # the source archive for the deb and rpm builds
+packaging/make-source.sh 1.12.0+hdr2 OUT   # the source archive for the deb and rpm builds
 ```
 
 The Arch package builds from the tags. To build something untagged, name
@@ -184,8 +186,9 @@ containers (Arch, Ubuntu 24.04 with Pop!_OS's repository, Fedora), when it
 is started by hand or for a release tag. For a tag it then makes a
 **draft** release with the three packages, a `SHA256SUMS` file and the
 text `packaging/release-notes.sh` prints (the install commands and that
-version's part of `CHANGELOG.md`). A draft is seen by nobody else: install
-one of its packages, log in, and publish it with
+version's part of `CHANGELOG.md`), after
+`.github/workflows/install-test.yml` has installed each package in a virtual
+machine and logged into it. A draft is seen by nobody else: publish it with
 `gh release edit v<version> --draft=false`. `tools/distro/build.sh` runs
 the same builds on this machine.
 
@@ -213,7 +216,7 @@ people come from a clean build environment.
 
 `packaging/upstream` names, for each fork, the upstream repository and the
 commit the fork is built on. A rebase onto a new COSMIC release changes
-that file together with the version.
+that file together with the version and `packaging/stock-release`.
 
 `packaging/try-rebase.sh` says whether the forks still apply to a newer
 upstream — the newest release tag without an argument, or a tag or branch
@@ -232,7 +235,7 @@ The merge keeps the local path and checks the resulting lockfile with Cargo.
 At any other conflict it stops and names the files. Resolve the conflicts,
 commit the merge and run it again. It merges and
 never rewrites history, pushes nothing, and commits nothing in this tree.
-After it: the version in its four places, a build, the tests, and a look
+After it: the version in its four places, `packaging/stock-release`, a build, the tests, and a look
 at the session before a release.
 
 ## Publishing

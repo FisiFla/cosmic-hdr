@@ -3,7 +3,43 @@
 Versions are named `<COSMIC release>+hdr<N>`: the COSMIC release this build is based on, then `+hdr` and a counter for this fork's own releases.
 For example, `1.12.0+hdr1` is the first build of this fork on COSMIC 1.12.0.
 
-## 1.12.0+hdr1 — not released yet
+## 1.12.0+hdr2 — 29 December 2026
+
+Update if you use Arch or CachyOS: 1.12.0+hdr1 cannot run there any more since the distribution moved to libdisplay-info 0.4, and its login entry starts stock COSMIC instead.
+
+Thanks to TheAssFoundation, who found and fixed several of these.
+
+### Fixed
+
+- The mouse pointer on an HDR display was too large and cut off at the bottom and right, at every display scale but 100 %.
+- A program could crash the compositor with a shared-memory buffer that is resized to nothing or cannot be read.
+- A mouse pointer theme you picked could be replaced by another one that it inherits from, such as Breeze.
+- The HDR panel applet no longer crashes at logout.
+- Two programs changing the display settings at the same time (Settings, the applet, `cosmic-hdr`) no longer undo each other's change.
+- `cosmic-hdr calibrate` locks the display while it runs, restores the peak after a failure, and keeps a new peak that was set elsewhere meanwhile.
+- A color profile is only assigned to the display it was picked for, also when the displays change in between.
+- Changing color settings no longer sends frames to a sleeping display. They apply when it wakes.
+- Two graphics cards that both have a port called `DP-1`, for example, are told apart: `cosmic-hdr` prints the full name, such as `card1-DP-1`.
+- Video buffers that change their color matrix or range without new pixels are shown with the new one.
+- Screenshots and recordings of scRGB content without a declared peak keep more of the highlights.
+- Reports (`cosmic-hdr report`) leave out profile names, paths and free text from the log.
+- The notice that COSMIC HDR is "out of step" compares with COSMIC 1.12.0, the release this build is for.
+
+### Changed
+
+- The compositor and the settings app include what COSMIC's developers added after 1.12.0, up to 10 December 2026: among others several crash fixes, a cursor theme setting with a preview, and a permission for X11 programs that emulate input. The rest of the desktop stays the one of your distribution.
+- Works with libdisplay-info 0.4.
+- Updated dependencies, including those with known security problems.
+
+### What was tried
+
+- On an AMD RX 9070 XT, before packaging: HDR on and off at 4K 60 Hz, and the mouse pointer at five display scales. That build was the same compositor code.
+- Each package is installed in a virtual machine of its distribution, where COSMIC (HDR) and stock COSMIC must both start from the login screen.
+- Not tried on real hardware: this release on NVIDIA, 120 Hz and VRR on AMD, and color profiles, sleep and wake, and reconnecting a display with the changes above.
+
+The known limits are in the README.
+
+## 1.12.0+hdr1 — 4 December 2026
 
 ### Display
 

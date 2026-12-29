@@ -22,7 +22,7 @@ changes=$(awk -v v="$VERSION" '
 
 cat <<END
 COSMIC with native HDR, as a second login entry beside stock COSMIC. It is
-made from COSMIC ${VERSION%%+*} and wants that release of COSMIC installed.
+made for COSMIC ${VERSION%%+*} and wants that release of COSMIC installed.
 
 | Distribution | Install |
 |---|---|

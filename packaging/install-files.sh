@@ -70,19 +70,25 @@ grep -q -a 'cosmic-comp HDR report' "$COMP" || fail "$COMP is not an HDR build o
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-# The COSMIC release the forks are built on: start-cosmic-hdr compares the
-# distribution's COSMIC with it at every login.
+# The COSMIC release this build is for, and the upstream commit the forks are
+# built on: start-cosmic-hdr compares the distribution's COSMIC with both at
+# every login.
+release=$(awk '!/^#/ && NF { print $1 }' "$HERE/stock-release")
+release_commit=$(awk '!/^#/ && NF { print $2 }' "$HERE/stock-release")
+case $release_commit in
+    *[!0-9a-f]* | '') fail "packaging/stock-release names no commit" ;;
+esac
+[ ${#release_commit} -eq 40 ] || fail "packaging/stock-release: not a full commit id: $release_commit"
+case $release in
+    *[!0-9.]* | '') fail "packaging/stock-release: unusable release: $release" ;;
+esac
 base_commit=$(awk '$1 == "cosmic-comp" { print $4 }' "$HERE/upstream")
-base=$(awk '$1 == "cosmic-comp" { print $5 }' "$HERE/upstream")
-base=${base#epoch-}
 case $base_commit in
     *[!0-9a-f]* | '') fail "packaging/upstream names no commit for cosmic-comp" ;;
 esac
 [ ${#base_commit} -eq 40 ] || fail "packaging/upstream: not a full commit id: $base_commit"
-case $base in
-    *[!A-Za-z0-9._@-]* | '') fail "packaging/upstream: unusable name for cosmic-comp's base: $base" ;;
-esac
-sed -e "s#@LIBDIR@#${LIBDIR%/}#" -e "s#@BASE@#$base#" -e "s#@BASE_COMMIT@#$base_commit#" \
+sed -e "s#@LIBDIR@#${LIBDIR%/}#" -e "s#@RELEASE@#$release#" \
+    -e "s#@RELEASE_COMMIT@#$release_commit#" -e "s#@BASE_COMMIT@#$base_commit#" \
     "$HERE/start-cosmic-hdr" > "$tmp/start-cosmic-hdr"
 sed "s#@BINDIR@#${BINDIR%/}#" "$HERE/cosmic-hdr.desktop" > "$tmp/cosmic-hdr.desktop"
 sed "s#@BINDIR@#${BINDIR%/}#" "$HERE/cosmic-hdr-applet.desktop" > "$tmp/cosmic-hdr-applet.desktop"

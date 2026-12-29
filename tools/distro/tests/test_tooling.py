@@ -201,6 +201,27 @@ exit "$rc"
             self.assertNotEqual(p.returncode, 0, p.stdout)
             self.assertIn("FAIL", p.stdout)
 
+    def test_stock_release_check(self):
+        text = (ROOT / "packaging/start-cosmic-hdr").read_text()
+        for name, value in {"LIBDIR": self.root / "lib", "RELEASE": "1.12.0",
+                            "RELEASE_COMMIT": "a" * 40, "BASE_COMMIT": "b" * 40}.items():
+            text = text.replace(f"@{name}@", str(value))
+        self.assertNotRegex(text, "@[A-Z_]+@")
+        script = self.write("start-cosmic-hdr", text)
+        self.write("lib/cosmic-comp", "#!/bin/sh\n").chmod(0o755)
+        stock = self.write("start-cosmic", """#!/bin/sh
+if [ "${1}" != "--in-login-shell" ]; then :; fi
+exec /usr/bin/cosmic-session
+""")
+        comp = self.write("cosmic-comp", '#!/bin/sh\necho "cosmic-comp 1 (git commit $COMMIT)"\n')
+        comp.chmod(0o755)
+        for commit, said in [("a", "in step"), ("b", "in step"), ("c", "not the release")]:
+            p = self.execute("sh", script, "--check", COMMIT=commit * 40,
+                             COSMIC_HDR_STOCK_START=str(stock), COSMIC_HDR_STOCK_COMP=str(comp))
+            self.assertEqual(p.returncode, 0, p.stdout)
+            self.assertIn(said, p.stdout)
+            self.assertIn("1.12.0", p.stdout)
+
     def test_archive_publication(self):
         # The git stand-in can write a valid tar stream and then fail.
         self.write("git", r"""#!/bin/sh
