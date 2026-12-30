@@ -7,18 +7,31 @@ cd "$(dirname "$(readlink -f "$0")")/../.."
 
 case ${1:-} in
     cpu)
+        for part in comp smithay settings applet; do
+            sh packaging/ci/test-hdr.sh "$part"
+        done
+        ;;
+    # The parts of "cpu", which CI runs side by side.
+    comp)
         python3 -B -m unittest discover -s tools/distro/tests -p 'test_*.py'
-        (cd cosmic-comp
-         cargo test --locked --lib -p cosmic-comp -p cosmic-comp-config -p cosmic-comp-color
-         cargo test --locked -p cosmic-hdr
-         cargo test --locked -p cosmic-comp-color --test '*')
-        (cd smithay
-         cargo test --lib --no-default-features \
-             --features backend_drm,backend_gbm,backend_egl,renderer_gl,wayland_frontend)
-        # Separate calls keep each binary's own libcosmic feature set.
-        (cd cosmic-settings
-         cargo test --locked -p cosmic-settings
-         cargo test --locked -p cosmic-hdr-applet)
+        cd cosmic-comp
+        cargo test --locked --lib -p cosmic-comp -p cosmic-comp-config -p cosmic-comp-color
+        cargo test --locked -p cosmic-hdr
+        cargo test --locked -p cosmic-comp-color --test '*'
+        ;;
+    smithay)
+        cd smithay
+        cargo test --lib --no-default-features \
+            --features backend_drm,backend_gbm,backend_egl,renderer_gl,wayland_frontend
+        ;;
+    # Separate calls keep each binary's own libcosmic feature set.
+    settings)
+        cd cosmic-settings
+        cargo test --locked -p cosmic-settings
+        ;;
+    applet)
+        cd cosmic-settings
+        cargo test --locked -p cosmic-hdr-applet
         ;;
     mesa)
         cd cosmic-comp
@@ -38,5 +51,5 @@ case ${1:-} in
             --test capture_shader --test output_shader --test surface_shader --test yuv_import \
             -- --include-ignored --nocapture
         ;;
-    *) echo "usage: $0 cpu|mesa|gpu" >&2; exit 2 ;;
+    *) echo "usage: $0 cpu|comp|smithay|settings|applet|mesa|gpu" >&2; exit 2 ;;
 esac

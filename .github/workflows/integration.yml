@@ -14,21 +14,58 @@ on:
     outputs:
       components:
         description: The three tested component commits in checkout order
-        value: ${{ jobs.test.outputs.components }}
+        value: ${{ jobs.sources.outputs.components }}
 
 permissions:
   contents: read
 
 jobs:
+  # Resolves the three component commits once, so every part tests the same ones.
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      components: ${{ steps.sources.outputs.components }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.component && 'main' || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve integrated sources
+        id: sources
+        env:
+          COMPONENT: ${{ inputs.component }}
+        run: |
+          sh packaging/ci/commits.sh > /tmp/commits
+          . /tmp/commits
+          if [ -n "$COMPONENT" ]; then
+              case $COMPONENT in
+                  comp/hdr) COSMIC_HDR_COMP=$GITHUB_SHA ;;
+                  smithay/hdr) COSMIC_HDR_SMITHAY=$GITHUB_SHA ;;
+                  settings/hdr) COSMIC_HDR_SETTINGS=$GITHUB_SHA ;;
+                  *) exit 1 ;;
+              esac
+          fi
+          echo "components=$COSMIC_HDR_COMP $COSMIC_HDR_SMITHAY $COSMIC_HDR_SETTINGS" >> "$GITHUB_OUTPUT"
+
+  # One runner per separate build: they share next to no compiled code.
   test:
+    name: test (${{ matrix.part }})
+    needs: sources
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [comp, smithay, settings, applet]
     runs-on: ubuntu-latest
     container: rust:slim-trixie
     timeout-minutes: 90
-    outputs:
-      components: ${{ steps.sources.outputs.components }}
     env:
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
+      # Settings asks for opt-level 3 in its dev profile. Its tests take
+      # milliseconds either way, the optimised build takes minutes.
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
       CARGO_INCREMENTAL: '0'
       RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
@@ -47,26 +84,20 @@ jobs:
           ref: ${{ inputs.component && 'main' || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve integrated sources
-        id: sources
+      - name: Check out the resolved sources
         env:
           COMPONENT: ${{ inputs.component }}
+          COMPONENTS: ${{ needs.sources.outputs.components }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          sh packaging/ci/commits.sh > /tmp/commits
-          . /tmp/commits
-          if [ -n "$COMPONENT" ]; then
-              git fetch --no-tags origin "$GITHUB_SHA"
-              case $COMPONENT in
-                  comp/hdr) COSMIC_HDR_COMP=$GITHUB_SHA ;;
-                  smithay/hdr) COSMIC_HDR_SMITHAY=$GITHUB_SHA ;;
-                  settings/hdr) COSMIC_HDR_SETTINGS=$GITHUB_SHA ;;
-                  *) exit 1 ;;
-              esac
-          fi
-          sh packaging/fetch-sources.sh "$COSMIC_HDR_COMP" "$COSMIC_HDR_SMITHAY" "$COSMIC_HDR_SETTINGS"
-          echo "components=$COSMIC_HDR_COMP $COSMIC_HDR_SMITHAY $COSMIC_HDR_SETTINGS" >> "$GITHUB_OUTPUT"
-      - name: Test tools and all components
-        run: sh packaging/ci/test-hdr.sh cpu
+          [ -z "$COMPONENT" ] || git fetch --no-tags origin "$GITHUB_SHA"
+          set -f
+          # shellcheck disable=SC2086
+          set -- $COMPONENTS
+          [ "$#" -eq 3 ] || { echo "expected three commits, got: $COMPONENTS"; exit 1; }
+          sh packaging/fetch-sources.sh "$@"
+      - name: Test
+        run: sh packaging/ci/test-hdr.sh ${{ matrix.part }}
       - name: Compare GLES shaders against the reference on llvmpipe
+        if: matrix.part == 'comp'
         run: sh packaging/ci/test-hdr.sh mesa
