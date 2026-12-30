@@ -11,6 +11,10 @@ on:
       component:
         type: string
         default: ''
+      components:
+        description: The three component commits to test (empty means the branch heads)
+        type: string
+        default: ''
     outputs:
       components:
         description: The three tested component commits in checkout order
@@ -36,6 +40,8 @@ jobs:
         id: sources
         env:
           COMPONENT: ${{ inputs.component }}
+          # commits.sh uses these when set, and checks them for a release tag
+          COSMIC_HDR_COMPONENTS: ${{ inputs.components }}
         run: |
           sh packaging/ci/commits.sh > /tmp/commits
           . /tmp/commits

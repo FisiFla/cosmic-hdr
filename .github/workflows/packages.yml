@@ -33,11 +33,32 @@ permissions:
   contents: read
 
 jobs:
+  # The tests and the three builds run side by side, so the commits they all
+  # use are resolved once, before any of them starts.
+  commits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      components: ${{ steps.commits.outputs.components }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: commits
+        run: |
+          sh packaging/ci/commits.sh > /tmp/commits
+          . /tmp/commits
+          echo "components=$COSMIC_HDR_COMP $COSMIC_HDR_SMITHAY $COSMIC_HDR_SETTINGS" >> "$GITHUB_OUTPUT"
+
   integration:
+    needs: commits
     uses: ./.github/workflows/integration.yml
+    with:
+      components: ${{ needs.commits.outputs.components }}
 
   arch:
-    needs: integration
+    needs: commits
     runs-on: ubuntu-latest
     # a hung build must not eat the account's minutes
     timeout-minutes: 150
@@ -49,7 +70,7 @@ jobs:
           fetch-depth: 0
       - name: The four commits
         env:
-          COSMIC_HDR_COMPONENTS: ${{ needs.integration.outputs.components }}
+          COSMIC_HDR_COMPONENTS: ${{ needs.commits.outputs.components }}
         run: |
           git config --system --add safe.directory '*'
           git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -77,7 +98,7 @@ jobs:
   # Pop!_OS has no container image: Ubuntu 24.04 with Pop's repository on top
   # (tools/distro/pop-repo.sh), which brings the Rust that COSMIC 1.12 needs.
   debian:
-    needs: integration
+    needs: commits
     runs-on: ubuntu-latest
     # a hung build must not eat the account's minutes
     timeout-minutes: 150
@@ -97,7 +118,7 @@ jobs:
           apt-get install -y --no-install-recommends build-essential devscripts equivs
       - name: The four commits
         env:
-          COSMIC_HDR_COMPONENTS: ${{ needs.integration.outputs.components }}
+          COSMIC_HDR_COMPONENTS: ${{ needs.commits.outputs.components }}
         run: |
           git config --system --add safe.directory '*'
           git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -119,7 +140,7 @@ jobs:
           if-no-files-found: error
 
   fedora:
-    needs: integration
+    needs: commits
     runs-on: ubuntu-latest
     # a hung build must not eat the account's minutes
     timeout-minutes: 150
@@ -131,7 +152,7 @@ jobs:
           fetch-depth: 0
       - name: The four commits
         env:
-          COSMIC_HDR_COMPONENTS: ${{ needs.integration.outputs.components }}
+          COSMIC_HDR_COMPONENTS: ${{ needs.commits.outputs.components }}
         run: |
           git config --system --add safe.directory '*'
           git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
@@ -153,11 +174,11 @@ jobs:
           if-no-files-found: error
 
   install:
-    needs: [arch, debian, fedora]
+    needs: [integration, arch, debian, fedora]
     uses: ./.github/workflows/install-test.yml
 
   release:
-    needs: [arch, debian, fedora, install]
+    needs: [integration, arch, debian, fedora, install]
     timeout-minutes: 10
     if: startsWith(github.ref, 'refs/tags/v') || inputs.draft != ''
     runs-on: ubuntu-latest
