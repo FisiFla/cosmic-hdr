@@ -60,6 +60,9 @@ sh packaging/ci/test-hdr.sh mesa  # surfaceless shader comparisons on llvmpipe
 sh packaging/ci/test-hdr.sh gpu   # real render nodes and NV12 import, requires hardware
 ```
 
+CI runs the parts of `cpu` side by side. Each also works alone: `comp` (tools,
+compositor, colour, config and CLI), `smithay`, `settings` and `applet`.
+
 Plain `cargo test` lists the hardware and EGL cases as ignored. The last two
 commands explicitly include the required cases and fail when their backend
 is missing. Numerical comparisons use nearest sampling to isolate the
